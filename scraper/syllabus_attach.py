@@ -50,11 +50,14 @@ import requests
 
 try:
     from . import db
-    from .catalog_snapshot import TERM_CODES, _remote, open_local, parse_terms
+    from .catalog_snapshot import (
+        SnapshotError, TERM_CODES, _canonical_json, _remote, open_local,
+        parse_terms, push_snapshot_row, with_remote)
 except ImportError:  # pragma: no cover - direct script execution
     import db  # type: ignore[no-redef]
     from catalog_snapshot import (  # type: ignore[no-redef]
-        TERM_CODES, _remote, open_local, parse_terms)
+        SnapshotError, TERM_CODES, _canonical_json, _remote, open_local,
+        parse_terms, push_snapshot_row, with_remote)
 
 URL = "https://sugang.snu.ac.kr/sugang/cc/cc103ajax.action"
 HEADERS = {"Referer": "https://sugang.snu.ac.kr/"}
@@ -65,10 +68,6 @@ MAX_FAIL = 0.02
 MIN_KEEP = 0.9
 MAX_AGE_HOURS = 48
 PAST_FROM = "2020"
-
-
-class SnapshotError(RuntimeError):
-    """A term that must not be pushed."""
 
 
 class TooManyFailures(RuntimeError):
@@ -95,18 +94,13 @@ def parse_attach(resp: dict) -> dict[str, list[list]]:
     return out
 
 
-def _canonical(obj: dict) -> bytes:
-    return json.dumps(obj, ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":")).encode("utf-8")
-
-
 def build_snapshot(year: str, term: str, attach: dict[str, dict], missing: list[str],
                    *, collected_at: str) -> dict:
     body = {"year": year, "term": term,
             "classes": {k: attach[k] for k in sorted(attach)},
             "missing": sorted(missing)}
-    digest = hashlib.sha256(_canonical(body)).hexdigest()
-    payload = zlib.compress(_canonical({**body, "collected_at": collected_at}), 9)
+    digest = hashlib.sha256(_canonical_json(body)).hexdigest()
+    payload = zlib.compress(_canonical_json({**body, "collected_at": collected_at}), 9)
     return {"year": year, "term": term, "digest": digest, "classes": len(attach),
             "missing": len(missing), "collected_at": collected_at, "payload": payload}
 
@@ -130,24 +124,18 @@ def check_snapshot(remote, snap: dict, *, total: int, max_fail: float = MAX_FAIL
                             f"(below {min_keep:.0%}); not pushed")
 
 
+_SYLLABUS_COLS = ("year", "term", "digest", "classes", "missing",
+                  "collected_at", "checked_at", "payload")
+
+
 def push(remote, snap: dict, *, now: str) -> str:
     """Store one term's snapshot; 'new', 'changed' or 'unchanged'."""
-    row = remote.execute("SELECT digest FROM syllabus_attach_snapshots"
-                         " WHERE year=? AND term=?", (snap["year"], snap["term"])).fetchone()
-    if row and row[0] == snap["digest"]:
-        remote.execute("UPDATE syllabus_attach_snapshots SET checked_at=?"
-                       " WHERE year=? AND term=?", (now, snap["year"], snap["term"]))
-        status = "unchanged"
-    else:
-        remote.execute(
-            "INSERT OR REPLACE INTO syllabus_attach_snapshots"
-            "(year, term, digest, classes, missing, collected_at, checked_at, payload)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (snap["year"], snap["term"], snap["digest"], snap["classes"], snap["missing"],
-             snap["collected_at"], now, snap["payload"]))
-        status = "changed" if row else "new"
-    remote.commit()
-    return status
+    return push_snapshot_row(
+        remote, "syllabus_attach_snapshots", _SYLLABUS_COLS,
+        (snap["year"], snap["term"], snap["digest"], snap["classes"],
+         snap["missing"], snap["collected_at"], now, snap["payload"]),
+        year=snap["year"], term=snap["term"], digest=snap["digest"],
+        checked_at=now)
 
 
 # --- roster and fetching ----------------------------------------------------
@@ -232,12 +220,7 @@ def fetch_term(http, year: str, term: str, keys, *, interval: float = INTERVAL,
     return attach, missing
 
 
-def _with_remote(factory, fn):
-    remote = factory()
-    try:
-        return fn(remote)
-    finally:
-        remote.close()
+_with_remote = with_remote
 
 
 def collect(terms, *, dry_run: bool = False, force: bool = False,
@@ -364,11 +347,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--max-age-hours must be positive")
 
     if args.cmd == "init-remote":
-        remote = _remote()
-        try:
-            init_remote(remote)
-        finally:
-            remote.close()
+        with_remote(_remote, init_remote)
         print("syllabus_attach_snapshots ready")
         return 0
     if args.cmd == "pull":
@@ -381,12 +360,10 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             local.execute(db.SYLLABUS_ATTACH_DDL)
             local.commit()
-            remote = _remote()
-            try:
-                out = pull(remote, local, now=_now(), max_age_hours=args.max_age_hours,
-                           targets=targets)
-            finally:
-                remote.close()
+            out = with_remote(
+                _remote,
+                lambda remote: pull(remote, local, now=_now(),
+                                    max_age_hours=args.max_age_hours, targets=targets))
         finally:
             local.close()
         print(f"syllabus snapshots: {out['terms']} term(s), applied "
@@ -419,11 +396,7 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     if args.past:
-        remote = _remote()
-        try:
-            terms = past_terms(remote, target_terms(os.environ))
-        finally:
-            remote.close()
+        terms = with_remote(_remote, lambda remote: past_terms(remote, target_terms(os.environ)))
     return collect(terms, dry_run=args.dry_run, force=args.force,
                    skip_existing=args.past, remote_factory=_remote)
 

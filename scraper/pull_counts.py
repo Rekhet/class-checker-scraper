@@ -17,7 +17,6 @@ worker are left untouched.
 """
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -31,12 +30,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DEST = PROJECT_ROOT / "data" / "turso.db"
 STATE_PATH = PROJECT_ROOT / "data" / "pull_counts.state"
 
-COLUMNS = ("year", "term", "sbjt_cd", "lt_no", "ts",
-           "applied", "cart", "enrolled", "quota", "cancel_vacancy")
+COLUMNS = db.SAMPLE_COLS
 _COLS = ", ".join(COLUMNS)
 
-PASS_COLUMNS = ("year", "term", "ts", "applied", "cart", "enrolled",
-                "full")
+PASS_COLUMNS = db.PASS_COLS
 _PASS_INSERT = (
     f"INSERT OR REPLACE INTO count_passes ({', '.join(PASS_COLUMNS)}) "
     f"VALUES ({', '.join('?' * len(PASS_COLUMNS))})"
@@ -117,8 +114,6 @@ def _write_state(ts: str | None) -> None:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    import libsql
-
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dest", type=Path, default=DEFAULT_DEST,
                     help="local libsql catalog file (default: data/turso.db)")
@@ -126,21 +121,19 @@ def main(argv: list[str] | None = None) -> int:
                     help="ignore the saved cursor and rescan every source row")
     args = ap.parse_args(argv)
 
-    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
-    token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
-    if not url.startswith(("libsql://", "https://", "wss://")):
-        print("error: TURSO_DATABASE_URL must point at the remote Turso "
-              "database (libsql://…)", file=sys.stderr)
-        return 2
-    if not args.dest.is_file():
-        print(f"error: local catalog not found: {args.dest}", file=sys.stderr)
+    try:
+        src = db.connect_remote(
+            error_msg="error: TURSO_DATABASE_URL must point at the remote Turso "
+                      "database (libsql://…)"
+        )
+        dst = db.open_local_libsql(args.dest)
+    except SystemExit as exc:
+        print(exc, file=sys.stderr)
         return 2
 
-    src = libsql.connect(url, auth_token=token)
-    dst = libsql.connect(str(args.dest))
     # Current schema on the local catalog: roster_drift, and idx_samples_key as
     # UNIQUE (INSERT OR IGNORE only dedupes against a unique key).
-    db.init_schema(db._Conn(dst, "libsql"))
+    db.init_schema(dst)
     since = None if args.full else _read_state()
     out = merge_samples(src, dst, since_ts=since)
     _write_state(out["max_ts"])

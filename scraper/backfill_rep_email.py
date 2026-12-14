@@ -27,11 +27,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import os
 import sqlite3
 import sys
 import time
-from contextlib import nullcontext
 from pathlib import Path
 
 import requests
@@ -206,11 +204,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    lock = (nullcontext() if os.environ.get(process_lock.LOCK_HELD_ENV) == "1"
-            else process_lock.ProcessLock())
-    try:
-        with lock:
-            raise SystemExit(main())
-    except process_lock.LockTimeout as exc:
-        print(f"process lock busy: {exc}", file=sys.stderr)
-        raise SystemExit(process_lock.LOCK_TIMEOUT_EXIT)
+    raise SystemExit(process_lock.run_cli(main))

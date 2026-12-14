@@ -26,7 +26,6 @@ import os
 import sys
 import threading
 from collections.abc import Callable
-from contextlib import nullcontext
 from datetime import datetime
 
 import requests
@@ -598,6 +597,13 @@ def _checked_excels(conn, client: SnuClient, plan: list[dict],
     return out
 
 
+def _plan_terms(client: SnuClient, years: list[str],
+                terms: list[str] | None = None) -> list[dict]:
+    wanted = set(terms or [])
+    return [t for y in years for t in client.fetch_terms(y)
+            if not wanted or t["term"] in wanted]
+
+
 def refresh_all(conn, years: list[str], terms: list[str] | None = None, *,
                 mint: Callable[[], dict] = snu_session.mint_session,
                 live_counts: bool = True, search_timing: bool = True,
@@ -616,12 +622,7 @@ def refresh_all(conn, years: list[str], terms: list[str] | None = None, *,
         collect_cart = False
         collect_enrollment = False
     client = SnuClient(mint=mint)
-    wanted = set(terms or [])
-    plan: list[dict] = []
-    for y in years:
-        for t in client.fetch_terms(y):
-            if not wanted or t["term"] in wanted:
-                plan.append(t)
+    plan = _plan_terms(client, years, terms)
 
     run_id = db.start_run(conn, [p["term"] for p in plan])
     year_terms = [(p["year"], p["term"]) for p in plan]
@@ -713,9 +714,7 @@ def refresh_counts_all(conn, years: list[str], terms: list[str] | None = None, *
         return {"updated": 0, "samples": 0, "terms": [],
                 "skipped": "outside collection window"}
     client = SnuClient(mint=mint)
-    wanted = set(terms or [])
-    plan = [p for y in years for p in client.fetch_terms(y)
-            if not wanted or p["term"] in wanted]
+    plan = _plan_terms(client, years, terms)
     total = 0
     live_keys: dict[str, list] = {}
     for p in plan:
@@ -845,9 +844,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s",
                         datefmt="%Y-%m-%d %H:%M:%S")
-    lock = (nullcontext() if os.environ.get(process_lock.LOCK_HELD_ENV) == "1"
-            else process_lock.ProcessLock())
-    with lock:
+    with process_lock.maybe_lock():
         conn = db.connect()
         try:
             db.init_schema(conn)
@@ -884,24 +881,8 @@ def main(argv: list[str] | None = None) -> int:
                     progress=prog,
                     min_keep=args.min_keep,
                 )
-            elif live and "grading" in selected:
-                out = {
-                    "counts": refresh_counts_all(
-                        conn,
-                        years,
-                        terms=terms,
-                        force=args.force,
-                        progress=prog,
-                        collect_cart="cart" in live,
-                        collect_enrollment="enrollment" in live,
-                        windowed=args.windowed,
-                    ),
-                    "grading": refresh_grading_all(
-                        conn, years, terms=terms, progress=prog
-                    ),
-                }
             elif live:
-                out = refresh_counts_all(
+                counts_out = refresh_counts_all(
                     conn,
                     years,
                     terms=terms,
@@ -911,6 +892,15 @@ def main(argv: list[str] | None = None) -> int:
                     collect_enrollment="enrollment" in live,
                     windowed=args.windowed,
                 )
+                if "grading" in selected:
+                    out = {
+                        "counts": counts_out,
+                        "grading": refresh_grading_all(
+                            conn, years, terms=terms, progress=prog
+                        ),
+                    }
+                else:
+                    out = counts_out
             else:
                 out = refresh_grading_all(conn, years, terms=terms, progress=prog)
             print("DONE:", out)

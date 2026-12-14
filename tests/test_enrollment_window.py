@@ -18,6 +18,19 @@ from scripts.start_enrollment_window import (
     window_id,
 )
 
+ROOT = Path(__file__).resolve().parents[1]
+START_ENROLLMENT = ROOT / "scripts" / "start_enrollment_window.py"
+
+
+def _run_script(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(START_ENROLLMENT), *args],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
 
 class EnrollmentWindowScheduleTests(unittest.TestCase):
     def test_schedule_covers_only_requested_registration_days(self) -> None:
@@ -171,34 +184,25 @@ class EnrollmentWindowScheduleTests(unittest.TestCase):
         )
 
     def test_dry_run_wires_until_midnight_option(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(root / "scripts" / "start_enrollment_window.py"),
-                "--dates",
-                "2026-09-01",
-                "--start-time",
-                "23:40",
-                "--burst-minutes",
-                "10",
-                "--burst-interval",
-                "5",
-                "--interval",
-                "10",
-                "--until-midnight",
-                "--year",
-                "2026",
-                "--semester",
-                "fall",
-                "--timezone",
-                "Asia/Seoul",
-                "--dry-run",
-            ],
-            cwd=root,
-            check=False,
-            capture_output=True,
-            text=True,
+        result = _run_script(
+            "--dates",
+            "2026-09-01",
+            "--start-time",
+            "23:40",
+            "--burst-minutes",
+            "10",
+            "--burst-interval",
+            "5",
+            "--interval",
+            "10",
+            "--until-midnight",
+            "--year",
+            "2026",
+            "--semester",
+            "fall",
+            "--timezone",
+            "Asia/Seoul",
+            "--dry-run",
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -207,35 +211,26 @@ class EnrollmentWindowScheduleTests(unittest.TestCase):
         self.assertIn("cleanup_at=2026-09-02 00:10:00 Asia/Seoul", result.stdout)
 
     def test_dry_run_wires_cli_cadence_options(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(root / "scripts" / "start_enrollment_window.py"),
-                "--dates",
-                "2026-08-07",
-                "--start-time",
-                "08:30",
-                "--end-time",
-                "09:30",
-                "--burst-minutes",
-                "10",
-                "--burst-interval",
-                "5",
-                "--interval",
-                "10",
-                "--year",
-                "2026",
-                "--semester",
-                "fall",
-                "--timezone",
-                "Asia/Seoul",
-                "--dry-run",
-            ],
-            cwd=root,
-            check=False,
-            capture_output=True,
-            text=True,
+        result = _run_script(
+            "--dates",
+            "2026-08-07",
+            "--start-time",
+            "08:30",
+            "--end-time",
+            "09:30",
+            "--burst-minutes",
+            "10",
+            "--burst-interval",
+            "5",
+            "--interval",
+            "10",
+            "--year",
+            "2026",
+            "--semester",
+            "fall",
+            "--timezone",
+            "Asia/Seoul",
+            "--dry-run",
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -261,29 +256,20 @@ class EnrollmentWindowScheduleTests(unittest.TestCase):
             parse_time("08:33")
 
     def test_no_start_installs_reusable_units_and_one_multi_date_timer(self) -> None:
-        root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
             unit_dir = Path(tmp) / "user"
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(root / "scripts" / "start_enrollment_window.py"),
-                    "--dates",
-                    "2026-08-07,2026-08-10,2026-08-11",
-                    "--year",
-                    "2026",
-                    "--semester",
-                    "fall",
-                    "--timezone",
-                    "Asia/Seoul",
-                    "--unit-dir",
-                    str(unit_dir),
-                    "--no-start",
-                ],
-                cwd=root,
-                check=False,
-                capture_output=True,
-                text=True,
+            result = _run_script(
+                "--dates",
+                "2026-08-07,2026-08-10,2026-08-11",
+                "--year",
+                "2026",
+                "--semester",
+                "fall",
+                "--timezone",
+                "Asia/Seoul",
+                "--unit-dir",
+                str(unit_dir),
+                "--no-start",
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)

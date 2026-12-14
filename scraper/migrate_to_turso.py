@@ -13,10 +13,7 @@ the source rows (ids preserved so class_slots FKs stay valid).
 """
 from __future__ import annotations
 
-import os
 import sqlite3
-import sys
-from contextlib import nullcontext
 
 import db
 import process_lock
@@ -69,12 +66,6 @@ if __name__ == "__main__":
                     help="source SQLite file (default: the local sqlite catalog; "
                          "pass data/turso.db for the full libsql catalog)")
     args = ap.parse_args()
-    lock = (nullcontext() if os.environ.get(process_lock.LOCK_HELD_ENV) == "1"
-            else process_lock.ProcessLock())
-    try:
-        with lock:
-            out = migrate(src_path=args.src)
-            print("migrated rows:", out)
-    except process_lock.LockTimeout as exc:
-        print(f"process lock busy: {exc}", file=sys.stderr)
-        raise SystemExit(process_lock.LOCK_TIMEOUT_EXIT)
+    raise SystemExit(
+        process_lock.run_cli(lambda: print("migrated rows:", migrate(src_path=args.src)))
+    )

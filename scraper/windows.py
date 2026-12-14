@@ -16,6 +16,13 @@ from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+COLLECTION_TZ_ENV = "COLLECTION_TIMEZONE"
+
+
+def collection_timezone(default: str = "") -> str:
+    return (os.environ.get(COLLECTION_TZ_ENV) or "").strip() or default
+
+
 def now_local(now: datetime | None = None) -> datetime:
     """`now` (default: this instant) in COLLECTION_TIMEZONE, or unchanged when
     no timezone is configured. Naive input is read as UTC."""
@@ -23,7 +30,7 @@ def now_local(now: datetime | None = None) -> datetime:
         now = datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
-    timezone_name = (os.environ.get("COLLECTION_TIMEZONE") or "").strip()
+    timezone_name = collection_timezone()
     if not timezone_name:
         return now
     try:
@@ -41,7 +48,7 @@ def today_iso(now: datetime | None = None) -> str:
     historical host-local behavior.
     """
     supplied_now = now is not None
-    if not (os.environ.get("COLLECTION_TIMEZONE") or "").strip():
+    if not collection_timezone():
         if supplied_now:
             if now.tzinfo is None:
                 now = now.replace(tzinfo=timezone.utc)

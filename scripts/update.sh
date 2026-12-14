@@ -69,14 +69,18 @@ fi
 # only. So the pull degrades to a warning, publication always happens, and the
 # run reports failure at the very end if the data behind it turned out to be
 # stale — loud, but never at the cost of shipping what we do have.
-PULL_FAILED=0
-if [ -f "$ROOT/turso-remote.env" ]; then
-  if ! (
+run_with_remote_env() {
+  (
     set -a
     . "$ROOT/turso-remote.env"
     set +a
-    "$PY" "$ROOT/scraper/pull_counts.py"
-  ); then
+    "$@"
+  )
+}
+
+PULL_FAILED=0
+if [ -f "$ROOT/turso-remote.env" ]; then
+  if ! run_with_remote_env "$PY" "$ROOT/scraper/pull_counts.py"; then
     PULL_FAILED=1
     echo "warn: cloud counts pull failed; publishing whatever is already local" >&2
   fi
@@ -99,8 +103,7 @@ if [ "$UPDATE_CRAWL" != "1" ] && [ "$PULL_FAILED" = "0" ] && [ -f "$ROOT/turso-r
   if [ "$drift_action" = "crawl" ]; then
     echo "catalog drift $drift_sig: crawling $UPDATE_YEAR $UPDATE_SEM"
     if make refresh YEAR="$UPDATE_YEAR" SEM="$UPDATE_SEM" COLLECT="catalog,enrollment,grading" \
-        && ( set -a; . "$ROOT/turso-remote.env"; set +a
-             "$PY" -m scraper.reseed_roster --year "$UPDATE_YEAR" --semester "$UPDATE_SEM" ) \
+        && run_with_remote_env "$PY" -m scraper.reseed_roster --year "$UPDATE_YEAR" --semester "$UPDATE_SEM" \
         && "$PY" -m scraper.roster_drift --year "$UPDATE_YEAR" --semester "$UPDATE_SEM" \
              --mark-handled "$drift_sig"; then
       UPDATE_CRAWL=1          # the catalog moved: export every term below
@@ -125,12 +128,8 @@ CATALOG_PULLED=0
 LOCAL_DB="$TURSO_DATABASE_URL"
 if [ -f "$ROOT/turso-remote.env" ]; then
   catalog_status=0
-  (
-    set -a
-    . "$ROOT/turso-remote.env"
-    set +a
-    "$PY" -m scraper.catalog_snapshot pull --dest "$LOCAL_DB"
-  ) || catalog_status=$?
+  run_with_remote_env "$PY" -m scraper.catalog_snapshot pull --dest "$LOCAL_DB" \
+    || catalog_status=$?
   case "$catalog_status" in
     0) ;;
     4) CATALOG_PULLED=1 ;;
@@ -150,12 +149,8 @@ fi
 SYLLABUS_FAILED=0
 if [ -f "$ROOT/turso-remote.env" ]; then
   syllabus_status=0
-  (
-    set -a
-    . "$ROOT/turso-remote.env"
-    set +a
-    "$PY" -m scraper.syllabus_attach pull --dest "$LOCAL_DB"
-  ) || syllabus_status=$?
+  run_with_remote_env "$PY" -m scraper.syllabus_attach pull --dest "$LOCAL_DB" \
+    || syllabus_status=$?
   case "$syllabus_status" in
     0|4) ;;
     *) SYLLABUS_FAILED=1

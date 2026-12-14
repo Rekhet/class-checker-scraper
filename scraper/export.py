@@ -8,13 +8,13 @@ from __future__ import annotations
 import csv
 import io
 
+try:
+    from . import db
+except ImportError:  # pragma: no cover - direct script execution
+    import db  # type: ignore[no-redef]
+
 _DAYS = "월화수목금토일"
-_SEMESTER = {
-    "U000200001U000300001": "1학기",
-    "U000200002U000300001": "2학기",
-    "U000200001U000300002": "여름학기",
-    "U000200002U000300002": "겨울학기",
-}
+_SEMESTER = db.TERM_LABELS
 HEADERS = ["연도", "학기", "교과목명", "교수", "단과대학", "학과", "교과목번호", "강좌번호",
            "학점", "학년", "이수구분", "정원", "재학생정원", "신입생정원", "신청",
            "평가방식", "평가방식전환가능", "수업시간"]

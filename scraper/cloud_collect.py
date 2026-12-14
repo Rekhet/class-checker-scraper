@@ -47,12 +47,9 @@ DEFAULT_SCRATCH = PROJECT_ROOT / "data" / "cloud-collect.db"
 # far below that is a broken fetch, not a quieter semester.
 MIN_COVERAGE = float(os.environ.get("COUNT_MIN_COVERAGE", "0.95") or 0.95)
 
-TERM_CODES = {
-    "spring": "U000200001U000300001",
-    "summer": "U000200001U000300002",
-    "fall": "U000200002U000300001",
-    "winter": "U000200002U000300002",
-}
+TERM_CODES = db.TERM_CODES
+SAMPLE_COLS = list(db.SAMPLE_COLS)
+PASS_COLS = list(db.PASS_COLS)
 
 
 def _copy_query(remote, local, table: str, where: str = "", params=()) -> int:
@@ -67,11 +64,6 @@ def _copy_query(remote, local, table: str, where: str = "", params=()) -> int:
         return 0
     db.insert_chunked(local, table, cols, [tuple(r) for r in rows])
     return len(rows)
-
-
-SAMPLE_COLS = ["year", "term", "sbjt_cd", "lt_no", "ts",
-               "applied", "cart", "enrolled", "quota", "cancel_vacancy"]
-PASS_COLS = ["year", "term", "ts", "applied", "cart", "enrolled", "full"]
 
 
 def bootstrap_local(remote, local, *, year: str, term: str) -> dict:
@@ -152,8 +144,8 @@ def push_samples(local, remote, *, skip_pass_ts=()) -> dict:
         if r[2] not in skip]
     own_ts = {r[2] for r in passes}
     latest = [r for r in local.execute(
-        "SELECT year, term, sbjt_cd, lt_no, ts, applied, cart, enrolled, quota,"
-        " cancel_vacancy FROM count_latest").fetchall() if r[4] in own_ts]
+        f"SELECT {', '.join(SAMPLE_COLS)} FROM count_latest").fetchall()
+        if r[4] in own_ts]
     # OR IGNORE on the (class, pass) unique key: re-running a push whose
     # commit was lost must not duplicate the samples that did land.
     db.insert_chunked(remote, "count_samples", SAMPLE_COLS,
@@ -162,25 +154,16 @@ def push_samples(local, remote, *, skip_pass_ts=()) -> dict:
         remote.execute(
             f"INSERT OR REPLACE INTO count_passes ({', '.join(PASS_COLS)}) "
             f"VALUES ({', '.join('?' * len(PASS_COLS))})", tuple(pass_row))
-    db.insert_chunked(
-        remote, "count_latest",
-        ["year", "term", "sbjt_cd", "lt_no", "ts",
-         "applied", "cart", "enrolled", "quota", "cancel_vacancy"],
-        [tuple(r) for r in latest], replace=True)
+    db.insert_chunked(remote, "count_latest", SAMPLE_COLS,
+                      [tuple(r) for r in latest], replace=True)
     remote.commit()
     return {"pushed": len(rows), "passes": len(passes), "latest": len(latest)}
 
 
 def _remote_connect():
-    import libsql
-
-    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
-    token = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
-    if not url.startswith(("libsql://", "https://", "wss://")):
-        raise SystemExit(
-            "error: TURSO_DATABASE_URL must point at the remote Turso database"
-        )
-    return libsql.connect(url, auth_token=token)
+    return db.connect_remote(
+        error_msg="error: TURSO_DATABASE_URL must point at the remote Turso database"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

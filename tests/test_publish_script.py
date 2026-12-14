@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import stat
 import subprocess
 import tempfile
 import unittest
@@ -11,16 +10,75 @@ from pathlib import Path
 
 from unittest.mock import patch
 
+from tests._helpers import write_executable as _executable
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
-def _executable(path: Path, content: str) -> None:
-    path.write_text(content, encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+_DEFAULT_PUBLISH_GIT = (
+    "#!/bin/sh\n"
+    "printf '%s\\n' \"$*\" >> \"$PUBLISH_GIT_LOG\"\n"
+    "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"diff\" ] && "
+    "[ \"$4\" = \"--cached\" ] && [ \"$5\" = \"--quiet\" ]; then\n"
+    "  exit 1\n"
+    "fi\n"
+    "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ]; then\n"
+    "  printf '1\\n'\n"
+    "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ]; then\n"
+    "  printf '%s\\n' \"$2\"\n"
+    "elif [ \"$1\" = \"rev-parse\" ]; then\n"
+    "  pwd\n"
+    "fi\n"
+    "exit 0\n"
+)
 
 
 class PublishScriptTests(unittest.TestCase):
+    def _publish_sandbox(
+        self,
+        mode: str,
+        *,
+        git_script: str = _DEFAULT_PUBLISH_GIT,
+        py_script: str = "#!/bin/sh\nexit 0\n",
+        extra_env: dict[str, str] | None = None,
+    ):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name)
+        scripts = project / "scripts"
+        scripts.mkdir()
+        shutil.copy2(ROOT / "scripts/publish.sh", scripts / "publish.sh")
+        (project / "web").mkdir()
+
+        fake_bin = project / "bin"
+        fake_bin.mkdir()
+        git_log = project / "git.log"
+        _executable(fake_bin / "git", git_script)
+        fake_python = _executable(fake_bin / "python", py_script)
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": f"{fake_bin}:{env['PATH']}",
+                "PUBLISH_GIT_LOG": str(git_log),
+                "PUBLISH_GIT": "1",
+                "PUBLISH_PUSH": "1",
+                "CLASS_CHECKER_PROCESS_LOCK_HELD": "1",
+                "PY": str(fake_python),
+                **(extra_env or {}),
+            }
+        )
+        result = subprocess.run(
+            ["bash", str(scripts / "publish.sh"), mode],
+            cwd=project,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        log = git_log.read_text(encoding="utf-8") if git_log.exists() else ""
+        return result, log, project
+
     def test_refresh_script_defaults_to_non_cart_full_collection(self) -> None:
         env = os.environ.copy()
         env.update({
@@ -43,205 +101,53 @@ class PublishScriptTests(unittest.TestCase):
         )
 
     def test_counts_publisher_targets_the_web_worktree(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp)
-            scripts = project / "scripts"
-            scripts.mkdir()
-            shutil.copy2(ROOT / "scripts/publish.sh", scripts / "publish.sh")
-            (project / "web").mkdir()
+        result, log, project = self._publish_sandbox(
+            "counts", extra_env={"YEAR": "2026", "SEM": "fall"}
+        )
 
-            fake_bin = project / "bin"
-            fake_bin.mkdir()
-            git_log = project / "git.log"
-            _executable(
-                fake_bin / "git",
-                "#!/bin/sh\n"
-                "printf '%s\\n' \"$*\" >> \"$PUBLISH_GIT_LOG\"\n"
-                "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"diff\" ] && "
-                "[ \"$4\" = \"--cached\" ] && [ \"$5\" = \"--quiet\" ]; then\n"
-                "  exit 1\n"
-                "fi\n"
-                "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ]; then\n"
-                "  printf '1\\n'\n"
-                "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ]; then\n"
-                "  printf '%s\\n' \"$2\"\n"
-                "elif [ \"$1\" = \"rev-parse\" ]; then\n"
-                "  pwd\n"
-                "fi\n"
-                "exit 0\n",
-            )
-            fake_python = fake_bin / "python"
-            _executable(fake_python, "#!/bin/sh\nexit 0\n")
-
-            env = os.environ.copy()
-            env.update(
-                {
-                    "PATH": f"{fake_bin}:{env['PATH']}",
-                    "PUBLISH_GIT_LOG": str(git_log),
-                    "PUBLISH_GIT": "1",
-                    "PUBLISH_PUSH": "1",
-                    "CLASS_CHECKER_PROCESS_LOCK_HELD": "1",
-                    "PY": str(fake_python),
-                    "YEAR": "2026",
-                    "SEM": "fall",
-                }
-            )
-            result = subprocess.run(
-                ["bash", str(scripts / "publish.sh"), "counts"],
-                cwd=project,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            calls = git_log.read_text(encoding="utf-8").splitlines()
-            self.assertTrue(calls)
-            expected_root = str(project / "web")
-            self.assertTrue(all(f"-C {expected_root}" in call for call in calls))
-            self.assertNotIn("web/data/", git_log.read_text(encoding="utf-8"))
-            self.assertNotIn(" push", git_log.read_text(encoding="utf-8"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = log.splitlines()
+        self.assertTrue(calls)
+        expected_root = str(project / "web")
+        self.assertTrue(all(f"-C {expected_root}" in call for call in calls))
+        self.assertNotIn("web/data/", log)
+        self.assertNotIn(" push", log)
 
     def test_full_publisher_retains_hourly_push(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp)
-            scripts = project / "scripts"
-            scripts.mkdir()
-            shutil.copy2(ROOT / "scripts/publish.sh", scripts / "publish.sh")
-            (project / "web").mkdir()
+        result, log, _project = self._publish_sandbox("full")
 
-            fake_bin = project / "bin"
-            fake_bin.mkdir()
-            git_log = project / "git.log"
-            _executable(
-                fake_bin / "git",
-                "#!/bin/sh\n"
-                "printf '%s\\n' \"$*\" >> \"$PUBLISH_GIT_LOG\"\n"
-                "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"diff\" ] && "
-                "[ \"$4\" = \"--cached\" ] && [ \"$5\" = \"--quiet\" ]; then\n"
-                "  exit 1\n"
-                "fi\n"
-                "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ]; then\n"
-                "  printf '1\\n'\n"
-                "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ]; then\n"
-                "  printf '%s\\n' \"$2\"\n"
-                "elif [ \"$1\" = \"rev-parse\" ]; then\n"
-                "  pwd\n"
-                "fi\n"
-                "exit 0\n",
-            )
-            fake_python = fake_bin / "python"
-            _executable(fake_python, "#!/bin/sh\nexit 0\n")
-
-            env = os.environ.copy()
-            env.update(
-                {
-                    "PATH": f"{fake_bin}:{env['PATH']}",
-                    "PUBLISH_GIT_LOG": str(git_log),
-                    "PUBLISH_GIT": "1",
-                    "PUBLISH_PUSH": "1",
-                    "CLASS_CHECKER_PROCESS_LOCK_HELD": "1",
-                    "PY": str(fake_python),
-                }
-            )
-            result = subprocess.run(
-                ["bash", str(scripts / "publish.sh"), "full"],
-                cwd=project,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("push", git_log.read_text(encoding="utf-8"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("push", log)
 
     def test_full_publisher_pushes_existing_local_commit_without_new_staged_changes(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp)
-            scripts = project / "scripts"
-            scripts.mkdir()
-            shutil.copy2(ROOT / "scripts/publish.sh", scripts / "publish.sh")
-            (project / "web").mkdir()
-
-            fake_bin = project / "bin"
-            fake_bin.mkdir()
-            git_log = project / "git.log"
-            _executable(
-                fake_bin / "git",
-                "#!/bin/sh\n"
-                "printf '%s\\n' \"$*\" >> \"$PUBLISH_GIT_LOG\"\n"
-                "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"diff\" ] && "
-                "[ \"$4\" = \"--cached\" ] && [ \"$5\" = \"--quiet\" ]; then\n"
-                "  exit 0\n"
-                "fi\n"
-                "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ] && "
-                "[ \"$4\" = \"--show-toplevel\" ]; then\n"
-                "  printf '%s\\n' \"$2\"\n"
-                "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ]; then\n"
-                "  printf 'origin/main\\n'\n"
-                "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ]; then\n"
-                "  printf '1\\n'\n"
-                "fi\n"
-                "exit 0\n",
-            )
-            fake_python = fake_bin / "python"
-            _executable(fake_python, "#!/bin/sh\nexit 0\n")
-
-            env = os.environ.copy()
-            env.update(
-                {
-                    "PATH": f"{fake_bin}:{env['PATH']}",
-                    "PUBLISH_GIT_LOG": str(git_log),
-                    "PUBLISH_GIT": "1",
-                    "PUBLISH_PUSH": "1",
-                    "CLASS_CHECKER_PROCESS_LOCK_HELD": "1",
-                    "PY": str(fake_python),
-                }
-            )
-            result = subprocess.run(
-                ["bash", str(scripts / "publish.sh"), "full"],
-                cwd=project,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-
-            self.assertEqual(result.returncode, 0, result.stderr)
-            calls = git_log.read_text(encoding="utf-8").splitlines()
-            self.assertTrue(any(call.endswith("rev-list --count @{upstream}..HEAD") for call in calls))
-            self.assertTrue(any(call.endswith("push") for call in calls))
-
-    def _publish_with_export_status(self, status: int):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        project = Path(tmp.name)
-        scripts = project / "scripts"
-        scripts.mkdir()
-        shutil.copy2(ROOT / "scripts/publish.sh", scripts / "publish.sh")
-        (project / "web").mkdir()
-        fake_bin = project / "bin"
-        fake_bin.mkdir()
-        git_log = project / "git.log"
-        _executable(
-            fake_bin / "git",
+        git_script = (
             "#!/bin/sh\n"
             "printf '%s\\n' \"$*\" >> \"$PUBLISH_GIT_LOG\"\n"
-            "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"diff\" ]; then exit 1; fi\n"
-            "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ]; then printf '1\\n'; fi\n"
-            "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ]; then printf '%s\\n' \"$2\"; fi\n"
-            "exit 0\n")
-        fake_python = fake_bin / "python"
-        _executable(fake_python, f"#!/bin/sh\nexit {status}\n")
-        env = os.environ.copy()
-        env.update({"PATH": f"{fake_bin}:{env['PATH']}", "PUBLISH_GIT_LOG": str(git_log),
-                    "PUBLISH_GIT": "1", "PUBLISH_PUSH": "1",
-                    "CLASS_CHECKER_PROCESS_LOCK_HELD": "1", "PY": str(fake_python)})
-        result = subprocess.run(["bash", str(scripts / "publish.sh"), "full"], cwd=project,
-                                env=env, check=False, capture_output=True, text=True)
-        log = git_log.read_text(encoding="utf-8") if git_log.exists() else ""
+            "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"diff\" ] && "
+            "[ \"$4\" = \"--cached\" ] && [ \"$5\" = \"--quiet\" ]; then\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ] && "
+            "[ \"$4\" = \"--show-toplevel\" ]; then\n"
+            "  printf '%s\\n' \"$2\"\n"
+            "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-parse\" ]; then\n"
+            "  printf 'origin/main\\n'\n"
+            "elif [ \"$1\" = \"-C\" ] && [ \"$3\" = \"rev-list\" ]; then\n"
+            "  printf '1\\n'\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        result, log, _project = self._publish_sandbox("full", git_script=git_script)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = log.splitlines()
+        self.assertTrue(any(call.endswith("rev-list --count @{upstream}..HEAD") for call in calls))
+        self.assertTrue(any(call.endswith("push") for call in calls))
+
+    def _publish_with_export_status(self, status: int):
+        result, log, _project = self._publish_sandbox(
+            "full", py_script=f"#!/bin/sh\nexit {status}\n"
+        )
         return result, log
 
     def test_export_exit_5_still_commits_and_pushes_then_exits_5(self) -> None:
@@ -260,23 +166,18 @@ class PublishScriptTests(unittest.TestCase):
 
     def test_update_runs_its_checks_and_exits_5_last(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            run, calls = self._catalog_sandbox(tmp, pull_status=0)
-            (Path(tmp) / "bin" / "python").write_text(
-                "#!/bin/sh\n"
-                f"printf '%s\\n' \"$*\" >> '{calls}'\n"
-                'case "$*" in *export_json.py*) exit 5;; esac\n'
-                "exit 0\n", encoding="utf-8")
+            run, _calls = self._catalog_sandbox(
+                tmp, pull_status=0, py_cases="*export_json.py*) exit 5;;"
+            )
             result = run()
             self.assertEqual(result.returncode, 5, result.stderr)
             self.assertIn("skipped a term", result.stderr)
 
     def test_update_exit_1_checks_still_win_over_5(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            run, calls = self._catalog_sandbox(tmp, pull_status=3)
-            (Path(tmp) / "bin" / "python").write_text(
-                "#!/bin/sh\n"
-                'case "$*" in *catalog_snapshot*pull*) exit 3;; *export_json.py*) exit 5;; esac\n'
-                "exit 0\n", encoding="utf-8")
+            run, _calls = self._catalog_sandbox(
+                tmp, pull_status=3, py_cases="*export_json.py*) exit 5;;"
+            )
             result = run()
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("upcoming-term catalog", result.stderr)
@@ -287,19 +188,14 @@ class PublishScriptTests(unittest.TestCase):
             scripts = project / "scripts"
             scripts.mkdir()
             shutil.copy2(ROOT / "scripts/update-counts.sh", scripts / "update-counts.sh")
-            (project / "refresh.sh").write_text(
-                "#!/bin/sh\nexit 0\n", encoding="utf-8"
-            )
-            (project / "refresh.sh").chmod(0o755)
+            _executable(project / "refresh.sh", "#!/bin/sh\nexit 0\n")
             publish_log = project / "publish.log"
-            publish = scripts / "publish.sh"
-            publish.write_text(
+            _executable(
+                scripts / "publish.sh",
                 "#!/bin/sh\n"
                 "printf '%s|%s\\n' \"${PUBLISH_PUSH-unset}\" \"$*\" "
                 ">> \"$PUBLISH_LOG\"\n",
-                encoding="utf-8",
             )
-            publish.chmod(0o755)
 
             env = os.environ.copy()
             env.update(
@@ -349,8 +245,7 @@ class PublishScriptTests(unittest.TestCase):
             "#!/bin/sh\n"
             "printf '%s\\n' \"$*\" > \"$MAKE_LOG\"\n",
         )
-        fake_python = fake_bin / "python"
-        _executable(fake_python, "#!/bin/sh\nexit 0\n")
+        fake_python = _executable(fake_bin / "python", "#!/bin/sh\nexit 0\n")
 
         env = os.environ.copy()
         env.update(
@@ -429,12 +324,13 @@ class PublishScriptTests(unittest.TestCase):
     def _drift_python(self, env, project, *, make_fails: bool = False):
         """A python stub that reports a due drift crawl and logs every call."""
         calls = project / "py.log"
-        fake = project / "bin" / "python"
-        _executable(fake,
-                    "#!/bin/sh\n"
-                    f"printf '%s\\n' \"$*\" >> '{calls}'\n"
-                    'case "$*" in *roster_drift*--check*) echo "crawl sig123";; esac\n'
-                    "exit 0\n")
+        fake = _executable(
+            project / "bin" / "python",
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$*\" >> '{calls}'\n"
+            'case "$*" in *roster_drift*--check*) echo "crawl sig123";; esac\n'
+            "exit 0\n",
+        )
         if make_fails:
             _executable(project / "bin" / "make",
                         "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$MAKE_LOG\"\nexit 1\n")
@@ -472,17 +368,29 @@ class PublishScriptTests(unittest.TestCase):
             self.assertNotIn("reseed_roster", log)
             self.assertIn("--current", log)             # still published, current term only
 
-    def _catalog_sandbox(self, tmp: str, *, pull_status: int = 4, remote_env: bool = True):
+    def _catalog_sandbox(
+        self,
+        tmp: str,
+        *,
+        pull_status: int = 4,
+        remote_env: bool = True,
+        py_cases: str = "",
+    ):
         """update.sh with a python stub that logs every call with the database
         URL it sees, and answers `catalog_snapshot pull` with `pull_status`."""
         project = Path(tmp)
-        run, env, _make_log = self._full_update_sandbox(tmp, remote_env=remote_env)
+        run, _env, _make_log = self._full_update_sandbox(tmp, remote_env=remote_env)
         calls = project / "py.log"
-        _executable(project / "bin" / "python",
-                    "#!/bin/sh\n"
-                    f"printf '%s | %s\\n' \"$*\" \"$TURSO_DATABASE_URL\" >> '{calls}'\n"
-                    f'case "$*" in *catalog_snapshot*pull*) exit {pull_status};; esac\n'
-                    "exit 0\n")
+        cases = f"*catalog_snapshot*pull*) exit {pull_status};;"
+        if py_cases:
+            cases = f"{cases} {py_cases}"
+        _executable(
+            project / "bin" / "python",
+            "#!/bin/sh\n"
+            f"printf '%s | %s\\n' \"$*\" \"$TURSO_DATABASE_URL\" >> '{calls}'\n"
+            f'case "$*" in {cases} esac\n'
+            "exit 0\n",
+        )
         return run, calls
 
     def test_upcoming_terms_are_pulled_from_the_cloud_not_crawled(self) -> None:
@@ -553,12 +461,9 @@ class PublishScriptTests(unittest.TestCase):
     def test_syllabus_pull_exit_4_is_fine_and_3_or_failure_fails_after_publishing(self) -> None:
         for status, expect_fail in ((4, False), (3, True), (1, True)):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
-                run, calls = self._catalog_sandbox(tmp, pull_status=0)
-                (Path(tmp) / "bin" / "python").write_text(
-                    "#!/bin/sh\n"
-                    f"printf '%s\\n' \"$*\" >> '{calls}'\n"
-                    f'case "$*" in *syllabus_attach*pull*) exit {status};; esac\n'
-                    "exit 0\n", encoding="utf-8")
+                run, calls = self._catalog_sandbox(
+                    tmp, pull_status=0, py_cases=f"*syllabus_attach*pull*) exit {status};;"
+                )
                 result = run()
                 self.assertEqual(result.returncode, 1 if expect_fail else 0, result.stderr)
                 if expect_fail:

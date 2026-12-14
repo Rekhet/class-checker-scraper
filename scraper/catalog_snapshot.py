@@ -43,8 +43,7 @@ except ImportError:  # pragma: no cover - direct script execution
     import db  # type: ignore[no-redef]
     import excel  # type: ignore[no-redef]
 
-TERM_CODES = {"spring": "U000200001U000300001", "summer": "U000200001U000300002",
-              "fall": "U000200002U000300001", "winter": "U000200002U000300002"}
+TERM_CODES = db.TERM_CODES
 # Same bar as reseed_roster: a much smaller term is a broken read, not a
 # smaller semester.
 MIN_KEEP = 0.9
@@ -53,6 +52,39 @@ MAX_AGE_HOURS = 30   # three runs a day; a whole missed day is a stopped schedul
 
 class SnapshotError(RuntimeError):
     """A term that must not be pushed."""
+
+
+def _canonical_json(obj: dict) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def with_remote(factory, fn):
+    remote = factory()
+    try:
+        return fn(remote)
+    finally:
+        remote.close()
+
+
+def push_snapshot_row(remote, table: str, cols: tuple[str, ...], values: tuple, *,
+                      year: str, term: str, digest: str, checked_at: str) -> str:
+    """Upsert one snapshot row; returns 'new', 'changed', or 'unchanged'."""
+    row = remote.execute(
+        f"SELECT digest FROM {table} WHERE year=? AND term=?", (year, term)
+    ).fetchone()
+    if row and row[0] == digest:
+        remote.execute(
+            f"UPDATE {table} SET checked_at=? WHERE year=? AND term=?",
+            (checked_at, year, term))
+        status = "unchanged"
+    else:
+        remote.execute(
+            f"INSERT OR REPLACE INTO {table} ({', '.join(cols)})"
+            f" VALUES ({', '.join('?' * len(cols))})", values)
+        status = "changed" if row else "new"
+    remote.commit()
+    return status
 
 
 def _now() -> str:
@@ -87,8 +119,7 @@ def build_snapshot(year: str, term: str, label: str, recs: list[dict],
         "grading": {_key(k): v for k, v in methods.items()},
         "switchable": sorted(_key(k) for k in switchable),
     }
-    raw = json.dumps(data, ensure_ascii=False, sort_keys=True,
-                     separators=(",", ":")).encode("utf-8")
+    raw = _canonical_json(data)
     return {"year": year, "term": term, "label": label,
             "digest": hashlib.sha256(raw).hexdigest(), "classes": len(recs),
             "graded": len(methods), "payload": zlib.compress(raw, 9)}
@@ -112,25 +143,19 @@ def check_snapshot(remote, snap: dict, *, min_keep: float = MIN_KEEP) -> None:
                             f"{row[0]} (below {min_keep:.0%}); not pushed")
 
 
+_CATALOG_COLS = ("year", "term", "label", "digest", "classes",
+                 "fetched_at", "checked_at", "payload")
+
+
 def push(remote, snap: dict, *, now: str | None = None) -> str:
     """Store one term's snapshot; 'new', 'changed' or 'unchanged'."""
     now = now or _now()
-    row = remote.execute("SELECT digest FROM catalog_snapshots WHERE year=? AND term=?",
-                         (snap["year"], snap["term"])).fetchone()
-    if row and row[0] == snap["digest"]:
-        remote.execute("UPDATE catalog_snapshots SET checked_at=? WHERE year=? AND term=?",
-                       (now, snap["year"], snap["term"]))
-        status = "unchanged"
-    else:
-        remote.execute(
-            "INSERT OR REPLACE INTO catalog_snapshots"
-            "(year, term, label, digest, classes, fetched_at, checked_at, payload)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (snap["year"], snap["term"], snap["label"], snap["digest"],
-             snap["classes"], now, now, snap["payload"]))
-        status = "changed" if row else "new"
-    remote.commit()
-    return status
+    return push_snapshot_row(
+        remote, "catalog_snapshots", _CATALOG_COLS,
+        (snap["year"], snap["term"], snap["label"], snap["digest"],
+         snap["classes"], now, now, snap["payload"]),
+        year=snap["year"], term=snap["term"], digest=snap["digest"],
+        checked_at=now)
 
 
 def apply_snapshot(local, row) -> dict:
@@ -201,27 +226,8 @@ def pull(remote, local, *, now: str | None = None,
     return {"terms": len(cloud), "applied": applied, "stale": stale}
 
 
-def open_local(dest: str):
-    """The local catalog FILE. Never db.connect(): pull runs with the cloud
-    credentials in its environment, and db.connect() follows
-    TURSO_DATABASE_URL — on 2026-10-08 that pointed init_schema at the cloud
-    and rebuilt its class_slots."""
-    import libsql
-
-    if "://" in dest:
-        raise SystemExit(f"error: --dest must be a local file, not {dest}")
-    if not os.path.isfile(dest):
-        raise SystemExit(f"error: local catalog not found: {dest}")
-    return db._Conn(libsql.connect(dest), "libsql")
-
-
-def _remote():
-    import libsql
-
-    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
-    if not url.startswith(("libsql://", "https://", "wss://")):
-        raise SystemExit("error: TURSO_DATABASE_URL must point at the cloud database")
-    return libsql.connect(url, auth_token=os.environ.get("TURSO_AUTH_TOKEN", "").strip())
+open_local = db.open_local_libsql
+_remote = db.connect_remote
 
 
 def _collect_one(client, year: str, term: str, label: str) -> dict:
@@ -254,12 +260,10 @@ def collect(terms: list[tuple[str, str]], *, dry_run: bool = False) -> int:
                 print(f"{label}: {snap['classes']} classes, {snap['graded']} graded, "
                       f"digest {snap['digest'][:12]}; dry run, not pushed", flush=True)
                 continue
-            remote = _remote()   # short connection: never held across a crawl
-            try:
+            def store(remote):
                 check_snapshot(remote, snap)
-                status = push(remote, snap)
-            finally:
-                remote.close()
+                return push(remote, snap)
+            status = with_remote(_remote, store)   # short connection: never held across a crawl
             print(f"{label}: {snap['classes']} classes, {snap['graded']} graded, "
                   f"{len(snap['payload']) // 1024} KB, {status}", flush=True)
         except Exception as e:  # noqa: BLE001 - try every term, then fail loudly
@@ -288,8 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "init-remote":
-        remote = _remote()
-        init_remote(remote)
+        with_remote(_remote, init_remote)
         print("catalog_snapshots ready")
         return 0
     spec = getattr(args, "terms", None)

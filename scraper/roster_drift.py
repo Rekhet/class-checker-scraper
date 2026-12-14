@@ -148,18 +148,16 @@ def main(argv: list[str] | None = None) -> int:
         from . import db
     except ImportError:  # pragma: no cover
         import db  # type: ignore[no-redef]
-    TERM_CODES = {"spring": "U000200001U000300001", "summer": "U000200001U000300002",
-                  "fall": "U000200002U000300001", "winter": "U000200002U000300002"}
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--year", required=True)
-    ap.add_argument("--semester", required=True, choices=sorted(TERM_CODES))
+    ap.add_argument("--semester", required=True, choices=sorted(db.TERM_CODES))
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--check", action="store_true",
                    help="print 'crawl <signature>' or 'none' (reason on stderr)")
     g.add_argument("--mark-handled", metavar="SIGNATURE")
     args = ap.parse_args(argv)
-    term = TERM_CODES[args.semester]
+    term = db.TERM_CODES[args.semester]
     conn = db.connect()
     try:
         if args.check:

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import unittest
 
 from scraper import db, roster_drift
 from scraper.reseed_roster import reseed
+from tests._helpers import make_memory_db
 
 
 YEAR, TERM = "2026", "T1"
@@ -13,11 +13,7 @@ AFTER = {"CART_WINDOWS": "2026-08-04..2026-08-05",
          "ENROLL_WINDOWS": "2026-08-07,2026-09-01..2026-09-09"}
 
 
-def _db():
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(raw, "sqlite"))
-    return raw
+_db = make_memory_db
 
 
 def _pass(conn, ts):

@@ -13,7 +13,6 @@ that left the roster by itself.
 """
 from __future__ import annotations
 
-import os
 import sys
 
 try:
@@ -21,8 +20,7 @@ try:
 except ImportError:  # pragma: no cover - direct script execution
     import db  # type: ignore[no-redef]
 
-TERM_CODES = {"spring": "U000200001U000300001", "summer": "U000200001U000300002",
-              "fall": "U000200002U000300001", "winter": "U000200002U000300002"}
+TERM_CODES = db.TERM_CODES
 # A crawl that returns far fewer classes than the cloud already has is a broken
 # crawl, not a smaller semester: refuse rather than shrink the roster.
 MIN_RATIO = 0.9
@@ -86,13 +84,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--src", default="data/turso.db", help="local catalog file")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
-    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
-    if not url.startswith(("libsql://", "https://", "wss://")):
-        print("error: TURSO_DATABASE_URL must point at the collector's cloud database",
-              file=sys.stderr)
+    try:
+        remote = db.connect_remote(
+            error_msg="error: TURSO_DATABASE_URL must point at the collector's cloud database"
+        )
+    except SystemExit as exc:
+        print(exc, file=sys.stderr)
         return 2
     local = libsql.connect(args.src)
-    remote = libsql.connect(url, auth_token=os.environ.get("TURSO_AUTH_TOKEN", "").strip())
     out = reseed(local, remote, year=args.year, term=TERM_CODES[args.semester],
                  force=args.force)
     print(f"reseeded {args.year} {args.semester}: {out}")

@@ -31,30 +31,19 @@ import sys
 import tempfile
 import uuid
 import zlib
-from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
 import db
 import process_lock
 import rooms
+import windows
 
 OUT = Path(os.environ.get("JSON_OUT", "web/data"))
 # how many recent samples (refresh runs) to keep per term in the trend export
 TREND_WINDOW = int(os.environ.get("TREND_WINDOW", "240"))
 
-TERM_CODES = {
-    "spring": "U000200001U000300001",
-    "fall": "U000200002U000300001",
-    "summer": "U000200001U000300002",
-    "winter": "U000200002U000300002",
-}
-
-
-# Trend metric -> (payload key, count_passes flag column). quota has no flag:
-# every pass records it, so it is simply forward-filled.
-_TREND_METRICS = (("applied", "a", "applied"), ("cart", "c", "cart"),
-                  ("enrolled", "e", "enrolled"), ("quota", "q", None))
+TERM_CODES = db.TERM_CODES
 
 
 def _load_axis(conn, t) -> list[tuple]:
@@ -194,7 +183,7 @@ def _fill_masked(values: list, mask: list) -> list:
 
 
 def _collection_tz() -> str:
-    return (os.environ.get("COLLECTION_TIMEZONE") or "").strip() or "Asia/Seoul"
+    return windows.collection_timezone("Asia/Seoul")
 
 
 def _epoch(ts: str, tz: str) -> int:
@@ -881,6 +870,24 @@ def _export_explore(conn, terms, classes_dir_writer) -> None:
           f"{sum(len(c['o']) for c in code_objs)} offerings ({size // 1024} KB)")
 
 
+def _export_term_trend(conn, t, entry: dict | None, trend_dir: Path) -> bool:
+    trend = export_trend(conn, t)
+    if trend is None:
+        return False
+    if entry is None:
+        raise RuntimeError(
+            f"class index has no entry for {t['year']}/{t['term']}; run a full JSON export"
+        )
+    tfn = f"trend_{t['year']}_{t['term']}.json"
+    tsize = _write(trend_dir / tfn, trend)
+    entry["trend"] = tfn   # client prefixes data/trend/
+    export_trend_archives(conn, t, trend_dir)
+    entry.update(trend_archive_index(conn, t))
+    print(f"  {tfn}: {len(trend['series'])} classes × {len(trend['t'])} passes"
+          f" ({tsize // 1024} KB, +{entry['trendArchives']} archive windows)")
+    return True
+
+
 def export_trend_only(conn, *, years: list[str] | None = None,
                       terms: list[str] | None = None,
                       with_classes: bool = False,
@@ -917,8 +924,8 @@ def export_trend_only(conn, *, years: list[str] | None = None,
     entries = {(str(t["year"]), str(t["term"])): t for t in index.get("terms", [])}
     written = 0
     for t in selected:
+        entry = entries.get((str(t["year"]), str(t["term"])))
         if with_classes:
-            entry = entries.get((str(t["year"]), str(t["term"])))
             if entry is None:
                 raise RuntimeError(
                     f"class index has no entry for {t['year']}/{t['term']}; run a full JSON export")
@@ -926,22 +933,8 @@ def export_trend_only(conn, *, years: list[str] | None = None,
             size = _write(classes_dir / entry["file"], rows)
             entry["count"] = len(rows)
             print(f"  {entry['file']}: {len(rows)} classes ({size // 1024} KB)")
-        trend = export_trend(conn, t)
-        if trend is None:
-            continue
-        tfn = f"trend_{t['year']}_{t['term']}.json"
-        _write(trend_dir / tfn, trend)
-        entry = entries.get((str(t["year"]), str(t["term"])))
-        if entry is None:
-            raise RuntimeError(
-                f"class index has no entry for {t['year']}/{t['term']}; run a full JSON export"
-            )
-        entry["trend"] = tfn
-        export_trend_archives(conn, t, trend_dir)
-        entry.update(trend_archive_index(conn, t))
-        written += 1
-        print(f"  {tfn}: {len(trend['series'])} classes × {len(trend['t'])} passes"
-              f" (+{entry['trendArchives']} archive windows)")
+        if _export_term_trend(conn, t, entry, trend_dir):
+            written += 1
     if current is not None:
         for entry in index.get("terms", []):
             entry["status"] = term_status(entry["year"], entry["term"], current)
@@ -980,49 +973,38 @@ def main(argv: list[str] | None = None) -> int:
             written = export_trend_only(conn, years=years, terms=terms,
                                         with_classes=args.current, current=current)
             print(f"wrote {written} term(s) under {OUT}")
-            print(f"wrote {export_syllabus(conn, OUT, skipped)} syllabus file(s) "
-                  f"under {OUT / 'syllabus'}")
-            return SYLLABUS_SKIPPED_EXIT if skipped else 0
+        else:
+            classes_dir = OUT / "classes"; trend_dir = OUT / "trend"   # class catalog + trend live in subdirs
+            classes_dir.mkdir(exist_ok=True); trend_dir.mkdir(exist_ok=True)
 
-        classes_dir = OUT / "classes"; trend_dir = OUT / "trend"   # class catalog + trend live in subdirs
-        classes_dir.mkdir(exist_ok=True); trend_dir.mkdir(exist_ok=True)
+            terms = db.list_terms(conn)            # [{term, year, label}], newest first
+            index_terms = []
+            total = 0
+            for t in terms:
+                rows = db.search(conn, year=t["year"], term=t["term"], limit=None)
+                fn = f"{t['year']}_{t['term']}.json"
+                size = _write(classes_dir / fn, rows)
+                entry = {"year": t["year"], "term": t["term"],
+                         "label": t["label"], "count": len(rows), "file": fn,   # client prefixes data/classes/
+                         "status": term_status(t["year"], t["term"], current)}
+                _export_term_trend(conn, t, entry, trend_dir)   # None until the counts timer has run
+                index_terms.append(entry)
+                total += len(rows)
+                print(f"  {fn}: {len(rows)} classes ({size // 1024} KB)")
 
-        terms = db.list_terms(conn)            # [{term, year, label}], newest first
-        index_terms = []
-        total = 0
-        for t in terms:
-            rows = db.search(conn, year=t["year"], term=t["term"], limit=None)
-            fn = f"{t['year']}_{t['term']}.json"
-            size = _write(classes_dir / fn, rows)
-            entry = {"year": t["year"], "term": t["term"],
-                     "label": t["label"], "count": len(rows), "file": fn,   # client prefixes data/classes/
-                     "status": term_status(t["year"], t["term"], current)}
-            trend = export_trend(conn, t)   # None until the counts timer has run
-            if trend:
-                tfn = f"trend_{t['year']}_{t['term']}.json"
-                tsize = _write(trend_dir / tfn, trend)
-                entry["trend"] = tfn   # client prefixes data/trend/
-                export_trend_archives(conn, t, trend_dir)
-                entry.update(trend_archive_index(conn, t))
-                print(f"  {tfn}: {len(trend['series'])} classes × {len(trend['t'])} passes ({tsize // 1024} KB,"
-                      f" +{entry['trendArchives']} archive windows)")
-            index_terms.append(entry)
-            total += len(rows)
-            print(f"  {fn}: {len(rows)} classes ({size // 1024} KB)")
-
-        meta = {
-            "terms": index_terms,
-            "departments": db.list_departments(conn),
-            "classifications": db.list_classifications(conn),
-            "grades": db.list_grades(conn),
-            "gradings": db.list_gradings(conn),
-        }
-        _write(classes_dir / "index.json", meta)
-        print(f"wrote {len(index_terms)} term files + index.json "
-              f"({total} classes) to {classes_dir}")
-        _export_explore(conn, terms,
-                        lambda obj: _write_stamped(OUT / "explore-index.json", obj))
-        _write_stamped(classes_dir / "rooms-index.json", rooms.build_rooms_index(conn))
+            meta = {
+                "terms": index_terms,
+                "departments": db.list_departments(conn),
+                "classifications": db.list_classifications(conn),
+                "grades": db.list_grades(conn),
+                "gradings": db.list_gradings(conn),
+            }
+            _write(classes_dir / "index.json", meta)
+            print(f"wrote {len(index_terms)} term files + index.json "
+                  f"({total} classes) to {classes_dir}")
+            _export_explore(conn, terms,
+                            lambda obj: _write_stamped(OUT / "explore-index.json", obj))
+            _write_stamped(classes_dir / "rooms-index.json", rooms.build_rooms_index(conn))
         print(f"wrote {export_syllabus(conn, OUT, skipped)} syllabus file(s) "
               f"under {OUT / 'syllabus'}")
         return SYLLABUS_SKIPPED_EXIT if skipped else 0
@@ -1031,12 +1013,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    lock = (nullcontext() if os.environ.get(process_lock.LOCK_HELD_ENV) == "1"
-            else process_lock.ProcessLock())
-    try:
-        with lock:
-            rc = main()
-        raise SystemExit(rc)
-    except process_lock.LockTimeout as exc:
-        print(f"process lock busy: {exc}", file=sys.stderr)
-        raise SystemExit(process_lock.LOCK_TIMEOUT_EXIT)
+    raise SystemExit(process_lock.run_cli(main))

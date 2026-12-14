@@ -20,10 +20,8 @@ Idempotent: re-running a term rewrites the same rooms.
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
-from contextlib import nullcontext
 
 try:
     from . import db, excel, process_lock
@@ -93,10 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:  # pragma: no cover
         from crawl import SnuClient  # type: ignore[no-redef]
 
-    lock = (nullcontext() if os.environ.get(process_lock.LOCK_HELD_ENV) == "1"
-            else process_lock.ProcessLock())
     failed = []
-    with lock:
+    with process_lock.maybe_lock():
         conn = db.connect()
         try:
             db.init_schema(conn)

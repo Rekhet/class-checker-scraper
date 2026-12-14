@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import sqlite3
 import unittest
 
 from scraper import db
 from scraper.pull_counts import merge_samples
+from tests._helpers import make_memory_db
 
 
 def _db(rows=(), passes=()):
     """A real catalog schema: the puller now touches count_samples,
     count_passes, and the derived count_latest together."""
-    conn = sqlite3.connect(":memory:")
-    conn.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(conn, "sqlite"))
+    conn = make_memory_db()
     conn.executemany(
         "INSERT INTO count_samples VALUES (?,?,?,?,?,?,?,?,?,?)", rows
     )

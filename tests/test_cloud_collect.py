@@ -5,12 +5,11 @@ import unittest
 
 from scraper import db
 from scraper.cloud_collect import bootstrap_local, push_samples
+from tests._helpers import make_memory_db
 
 
 def _remote_seeded() -> sqlite3.Connection:
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(raw, "sqlite"))
+    raw = make_memory_db()
     raw.execute(
         "INSERT INTO terms (term, year, label) VALUES ('T1','2026','2026 2학기')"
     )
@@ -30,9 +29,7 @@ def _remote_seeded() -> sqlite3.Connection:
 
 
 def _local_empty() -> sqlite3.Connection:
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    return raw
+    return make_memory_db(init_schema=False)
 
 
 class BootstrapLocalTests(unittest.TestCase):
@@ -67,8 +64,7 @@ class BootstrapLocalTests(unittest.TestCase):
 
 class PushSamplesTests(unittest.TestCase):
     def test_pushes_all_samples_in_batched_statements(self) -> None:
-        local = _local_empty()
-        db.init_schema(db._Conn(local, "sqlite"))
+        local = make_memory_db()
         local.executemany(
             "INSERT INTO count_samples"
             " (year, term, sbjt_cd, lt_no, ts, applied, cart, enrolled, quota)"
@@ -77,8 +73,7 @@ class PushSamplesTests(unittest.TestCase):
         )
         local.commit()
 
-        raw_remote = _local_empty()
-        db.init_schema(db._Conn(raw_remote, "sqlite"))
+        raw_remote = make_memory_db()
         statements: list[str] = []
 
         class _CountingRemote:
@@ -113,9 +108,7 @@ class PushScopeTests(unittest.TestCase):
         """The scratch DB carries the cloud's keyframe passes so the sampler
         knows when the term was last re-stated in full. Pushing their
         count_latest rows again would rewrite the whole roster every run."""
-        local = sqlite3.connect(":memory:")
-        local.row_factory = sqlite3.Row
-        db.init_schema(db._Conn(local, "sqlite"))
+        local = make_memory_db()
         # one pass copied from the cloud, one produced by this run
         db.record_pass(local, "2026", "T1", "2026-09-05T09:00:00",
                        applied=True, cart=False, enrolled=True, full=True)
@@ -128,9 +121,7 @@ class PushScopeTests(unittest.TestCase):
                        applied=True, cart=False, enrolled=True)
         local.commit()
 
-        remote = sqlite3.connect(":memory:")
-        remote.row_factory = sqlite3.Row
-        db.init_schema(db._Conn(remote, "sqlite"))
+        remote = make_memory_db()
 
         out = push_samples(
             local, remote, skip_pass_ts=["2026-09-05T09:00:00"])
@@ -201,14 +192,12 @@ class CoverageTests(unittest.TestCase):
 
 class RetryAndKeyframeScopeTests(unittest.TestCase):
     def test_pushing_the_same_pass_twice_does_not_duplicate(self) -> None:
-        local = _local_empty()
-        db.init_schema(db._Conn(local, "sqlite"))
+        local = make_memory_db()
         local.execute(
             "INSERT INTO count_samples (year, term, sbjt_cd, lt_no, ts, applied,"
             " quota) VALUES ('2026','T1','M1','001','2026-09-01T09:00:00',1,30)")
         local.commit()
-        remote = _local_empty()
-        db.init_schema(db._Conn(remote, "sqlite"))
+        remote = make_memory_db()
 
         push_samples(local, remote)
         push_samples(local, remote)   # the retry after a lost commit

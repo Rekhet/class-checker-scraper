@@ -96,58 +96,62 @@ EXPORT_MAX = int(os.environ.get("EXPORT_MAX_CONCURRENT", "2"))
 _export_sem = threading.BoundedSemaphore(EXPORT_MAX)
 
 
-def _run_refresh(years, terms):
+def _run_job(state: dict, label: str, fn):
     with _crawl_lock, process_lock.ProcessLock():
         conn = db.connect()
-        db.init_schema(conn)
-
-        def progress(p):
-            REFRESH["progress"] = p
-
         try:
-            REFRESH.update(running=True, error=None, result=None, progress={})
-            log.info("refresh start years=%s terms=%s", years, terms or "all")
-            full = crawl.DEFAULT_FULL_COMPONENTS
-            out = crawl.refresh_all(
-                conn,
-                years,
-                terms=terms or None,
-                collect_cart="cart" in full,
-                collect_enrollment="enrollment" in full,
-                collect_grading="grading" in full,
-                progress=progress,
-            )
-            REFRESH["result"] = out
-            log.info("refresh done: %s", out)
+            db.init_schema(conn)
+
+            def progress(p):
+                state["progress"] = p
+
+            state.update(running=True, error=None, result=None, progress={})
+            out = fn(conn, progress)
+            state["result"] = out
+            log.info("%s done: %s", label, out)
         except Exception as e:  # noqa: BLE001 - surfaced to the admin UI
-            REFRESH["error"] = str(e)
-            log.exception("refresh failed: %s", e)
+            state["error"] = str(e)
+            log.exception("%s failed: %s", label, e)
         finally:
-            REFRESH["running"] = False
+            state["running"] = False
             conn.close()
+
+
+def _run_refresh(years, terms):
+    def job(conn, progress):
+        log.info("refresh start years=%s terms=%s", years, terms or "all")
+        full = crawl.DEFAULT_FULL_COMPONENTS
+        return crawl.refresh_all(
+            conn,
+            years,
+            terms=terms or None,
+            collect_cart="cart" in full,
+            collect_enrollment="enrollment" in full,
+            collect_grading="grading" in full,
+            progress=progress,
+        )
+
+    _run_job(REFRESH, "refresh", job)
 
 
 def _run_counts(years, terms, force=False):
-    with _crawl_lock, process_lock.ProcessLock():
-        conn = db.connect()
-        db.init_schema(conn)
+    def job(conn, progress):
+        log.info("counts start years=%s terms=%s force=%s", years, terms or "all", force)
+        return crawl.refresh_counts_all(
+            conn, years, terms=terms or None, force=force, progress=progress
+        )
 
-        def progress(p):
-            COUNTS["progress"] = p
+    _run_job(COUNTS, "counts", job)
 
-        try:
-            COUNTS.update(running=True, error=None, result=None, progress={})
-            log.info("counts start years=%s terms=%s force=%s", years, terms or "all", force)
-            out = crawl.refresh_counts_all(conn, years, terms=terms or None,
-                                           force=force, progress=progress)
-            COUNTS["result"] = out
-            log.info("counts done: %s", out)
-        except Exception as e:  # noqa: BLE001 - best-effort; Excel data still stands
-            COUNTS["error"] = str(e)
-            log.exception("counts failed: %s", e)
-        finally:
-            COUNTS["running"] = False
-            conn.close()
+
+_LIST_ROUTES = {
+    "/api/terms": ("terms", db.list_terms),
+    "/api/departments": ("departments", db.list_departments),
+    "/api/classifications": ("classifications", db.list_classifications),
+    "/api/grades": ("grades", db.list_grades),
+    "/api/gradings": ("gradings", db.list_gradings),
+    "/api/timestats": ("stats", db.time_stats),
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -204,24 +208,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(DOCS_DIR / "index.html")
         if u.path.startswith("/docs/"):
             return self._file(DOCS_DIR / u.path[len("/docs/"):])
-        if u.path == "/api/terms":
-            conn = db.connect()
-            return self._json({"terms": db.list_terms(conn)})
-        if u.path == "/api/departments":
-            conn = db.connect()
-            return self._json({"departments": db.list_departments(conn)})
-        if u.path == "/api/classifications":
-            conn = db.connect()
-            return self._json({"classifications": db.list_classifications(conn)})
-        if u.path == "/api/grades":
-            conn = db.connect()
-            return self._json({"grades": db.list_grades(conn)})
-        if u.path == "/api/gradings":
-            conn = db.connect()
-            return self._json({"gradings": db.list_gradings(conn)})
-        if u.path == "/api/timestats":
-            conn = db.connect()
-            return self._json({"stats": db.time_stats(conn)})
+        list_route = _LIST_ROUTES.get(u.path)
+        if list_route:
+            key, query = list_route
+            with db.connect() as conn:
+                return self._json({key: query(conn)})
         if u.path == "/api/search":
             return self._search(q)
         if u.path == "/api/export.csv":
@@ -308,9 +299,9 @@ class Handler(BaseHTTPRequestHandler):
         f = self._filters(q)
         page = max(1, min(self._page_num(q, "limit") or 100, 500))
         offset = max(0, self._page_num(q, "offset") or 0)
-        conn = db.connect()
-        rows = db.search(conn, limit=page, offset=offset, **f)
-        total = db.search_count(conn, **f)
+        with db.connect() as conn:
+            rows = db.search(conn, limit=page, offset=offset, **f)
+            total = db.search_count(conn, **f)
         self._json({"count": len(rows), "total": total, "offset": offset,
                     "classes": rows})
 
@@ -318,17 +309,17 @@ class Handler(BaseHTTPRequestHandler):
         """Stream the FULL filtered result set (no 500 cap) as CSV or XLSX."""
         if not _export_sem.acquire(blocking=False):   # too many concurrent exports
             return self._json({"error": "export busy, retry shortly"}, 429)
-        conn = db.connect()
         try:
-            rows = db.iter_classes(conn, **self._filters(q))   # paged/chunked stream
-            if fmt == "csv":
-                data = export.to_csv(rows)
-                ctype, fn = "text/csv; charset=utf-8", "classes.csv"
-            else:
-                data = export.to_xlsx(rows)
-                ctype = ("application/vnd.openxmlformats-officedocument"
-                         ".spreadsheetml.sheet")
-                fn = "classes.xlsx"
+            with db.connect() as conn:
+                rows = db.iter_classes(conn, **self._filters(q))   # paged/chunked stream
+                if fmt == "csv":
+                    data = export.to_csv(rows)
+                    ctype, fn = "text/csv; charset=utf-8", "classes.csv"
+                else:
+                    data = export.to_xlsx(rows)
+                    ctype = ("application/vnd.openxmlformats-officedocument"
+                             ".spreadsheetml.sheet")
+                    fn = "classes.xlsx"
         except ImportError:   # openpyxl missing for xlsx
             return self._json({"error": "xlsx export needs openpyxl"}, 501)
         except Exception as e:  # noqa: BLE001 - return a clean 500, don't reset the socket
@@ -363,8 +354,8 @@ class Handler(BaseHTTPRequestHandler):
         keys = [(str(k[0]), str(k[1]), str(k[2]), str(k[3]))
                 for k in raw
                 if isinstance(k, (list, tuple)) and len(k) == 4]
-        conn = db.connect()
-        self._json({"classes": db.lookup(conn, keys)})
+        with db.connect() as conn:
+            self._json({"classes": db.lookup(conn, keys)})
 
     def _curated_write(self, filename, bucket):
         """Append one human-override rule to a curated working-tree JSON map
@@ -405,14 +396,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "count": {b: len(data[b]) for b in buckets}})
 
     def _status(self):
-        conn = db.connect()
-        counts = {
-            "classes": conn.execute("SELECT COUNT(*) FROM classes").fetchone()[0],
-            "slots": conn.execute("SELECT COUNT(*) FROM class_slots").fetchone()[0],
-            "terms": conn.execute("SELECT COUNT(*) FROM terms").fetchone()[0],
-        }
-        self._json({"counts": counts, "last_run": db.latest_run(conn),
-                    "backend": conn.backend, "refresh": REFRESH,
+        with db.connect() as conn:
+            counts = {
+                "classes": conn.execute("SELECT COUNT(*) FROM classes").fetchone()[0],
+                "slots": conn.execute("SELECT COUNT(*) FROM class_slots").fetchone()[0],
+                "terms": conn.execute("SELECT COUNT(*) FROM terms").fetchone()[0],
+            }
+            last_run = db.latest_run(conn)
+            backend = conn.backend
+        self._json({"counts": counts, "last_run": last_run,
+                    "backend": backend, "refresh": REFRESH,
                     "counts_refresh": COUNTS})
 
     def _authed(self) -> bool:
@@ -453,8 +446,8 @@ class Handler(BaseHTTPRequestHandler):
             confirm = bool(payload.get("confirm"))
             # forced re-collect of an already-마감 term: ask first (UI prompts, default N)
             if force and not confirm:
-                conn = db.connect()
-                closed = [[y, t] for y in years for t in terms if db.is_closed(conn, y, t)]
+                with db.connect() as conn:
+                    closed = [[y, t] for y in years for t in terms if db.is_closed(conn, y, t)]
                 if closed:
                     return self._json({"needs_confirm": True, "closed": closed})
             COUNTS["running"] = True  # set before releasing lock
@@ -496,7 +489,8 @@ def main():
     if SERVE_STATIC:
         log.info("SERVE_STATIC set: no database (static prod preview); /api -> 404")
     else:
-        db.init_schema(db.connect())
+        with db.connect() as conn:
+            db.init_schema(conn)
     httpd, port = _bind(PORT)
     log.info("class-checker on http://%s:%d (web=%s)", HOST, port, WEB_DIR)
     if ADMIN_TOKEN:

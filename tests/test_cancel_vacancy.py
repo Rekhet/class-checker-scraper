@@ -4,13 +4,10 @@ import sqlite3
 import unittest
 
 from scraper import db
+from tests._helpers import make_memory_db
 
 
-def _conn():
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(raw, "sqlite"))
-    return raw
+_conn = make_memory_db
 
 
 class SchemaMigrationTests(unittest.TestCase):

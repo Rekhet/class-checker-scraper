@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,12 +8,11 @@ from pathlib import Path
 from scraper import db
 from scraper.export_json import (decode_trend, export_trend,
                                  export_trend_archives, live_bounds)
+from tests._helpers import make_memory_db
 
 
 def _conn(passes: int, classes: int = 2):
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(raw, "sqlite"))
+    raw = make_memory_db()
     rows = []
     for p in range(passes):
         ts = f"2026-08-04T{p // 60:02d}:{p % 60:02d}:00"

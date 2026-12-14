@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import unittest
 from pathlib import Path
 
 from scraper import db, rooms
+from tests._helpers import make_memory_db
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "room_names.json"
 
@@ -30,10 +30,8 @@ class NormalizeTests(unittest.TestCase):
 
 
 def _catalog():
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    conn = db._Conn(raw, "sqlite")
-    db.init_schema(conn)
+    conn = make_memory_db(wrapped=True)
+    raw = conn._raw
     rows = [  # (id, year, term, rooms of its one meeting)
         (1, "2020", "U000200001U000300001", ["001-101"]),
         (2, "2025", "U000200002U000300001", ["1-101", "#12-102"]),

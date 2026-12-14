@@ -4,41 +4,29 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import os
 import re
-import sys
 from pathlib import Path
 
 try:
-    from .start_cart_window import (
-        _atomic_write,
-        _broad_timer_conflict,
-        _calendar_timestamp,
-        _systemctl,
-        default_unit_dir,
-        parse_start_date,
-        validate_semester,
-        validate_timezone,
-        validate_year,
-    )
+    from . import _window_common as _common
 except ImportError:  # pragma: no cover - direct script execution
-    from start_cart_window import (  # type: ignore[no-redef]
-        _atomic_write,
-        _broad_timer_conflict,
-        _calendar_timestamp,
-        _systemctl,
-        default_unit_dir,
-        parse_start_date,
-        validate_semester,
-        validate_timezone,
-        validate_year,
-    )
+    import _window_common as _common  # type: ignore[no-redef]
 
+PROJECT_ROOT = _common.PROJECT_ROOT
+_atomic_write = _common._atomic_write
+_broad_timer_conflict = _common._broad_timer_conflict
+_calendar_timestamp = _common._calendar_timestamp
+_systemctl = _common._systemctl
+default_unit_dir = _common.default_unit_dir
+parse_start_date = _common.parse_start_date
+validate_semester = _common.validate_semester
+validate_timezone = _common.validate_timezone
+validate_year = _common.validate_year
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-WINDOW_ID_PATTERN = re.compile(r"^[0-9]{8}(?:-[0-9]{8})+$")
-COLLECTOR_TIMER_PREFIX = "class-checker.enrollment@"
-CLEANUP_TIMER_PREFIX = "class-checker.enrollment-cleanup@"
+_SPEC = _common.WINDOW_SPECS["enrollment"]
+WINDOW_ID_PATTERN = _SPEC.id_pattern
+COLLECTOR_TIMER_PREFIX = _SPEC.collector_prefix
+CLEANUP_TIMER_PREFIX = _SPEC.cleanup_prefix
 DEFAULT_BURST_MINUTES = 30
 DEFAULT_BURST_INTERVAL_MINUTES = 5
 DEFAULT_INTERVAL_MINUTES = 10
@@ -70,6 +58,40 @@ def parse_time(value: str) -> dt.time:
     return parsed
 
 
+def _burst_regular_offsets(
+    span_minutes: int,
+    *,
+    burst_minutes: int,
+    burst_interval_minutes: int,
+    interval_minutes: int,
+) -> tuple[int, ...]:
+    if burst_minutes < 0:
+        raise ValueError("initial burst duration must not be negative")
+    if burst_interval_minutes <= 0:
+        raise ValueError("initial burst interval must be positive")
+    if interval_minutes <= 0:
+        raise ValueError("collection interval must be positive")
+    if burst_minutes % burst_interval_minutes:
+        raise ValueError(
+            "initial burst duration must be divisible by its interval"
+        )
+    burst_end = min(burst_minutes, span_minutes)
+    if burst_end % burst_interval_minutes:
+        raise ValueError(
+            "collection window must end on an initial burst interval"
+        )
+    if (span_minutes - burst_end) % interval_minutes:
+        raise ValueError(
+            "collection window must end on a regular collection interval"
+        )
+    offsets = list(range(0, burst_end + 1, burst_interval_minutes))
+    if burst_end < span_minutes:
+        offsets.extend(
+            range(burst_end + interval_minutes, span_minutes + 1, interval_minutes)
+        )
+    return tuple(offsets)
+
+
 def build_collection_schedule(
     dates: tuple[dt.date, ...],
     start_time: dt.time,
@@ -98,50 +120,23 @@ def build_collection_schedule(
         )
     if start_time > end_time:
         raise ValueError("collection start time must not be after its end time")
-    if burst_minutes < 0:
-        raise ValueError("initial burst duration must not be negative")
-    if burst_interval_minutes <= 0:
-        raise ValueError("initial burst interval must be positive")
-    if interval_minutes <= 0:
-        raise ValueError("collection interval must be positive")
-    if burst_minutes % burst_interval_minutes:
-        raise ValueError(
-            "initial burst duration must be divisible by its interval"
-        )
     span_seconds = (
         dt.datetime.combine(dt.date.min, end_time)
         - dt.datetime.combine(dt.date.min, start_time)
     ).total_seconds()
     if span_seconds % 60:
         raise ValueError("collection times must be aligned to whole minutes")
-    span_minutes = int(span_seconds // 60)
-    burst_end_offset = min(burst_minutes, span_minutes)
-    if burst_end_offset % burst_interval_minutes:
-        raise ValueError(
-            "collection window must end on an initial burst interval"
-        )
-    regular_start_offset = burst_end_offset + interval_minutes
-    if burst_end_offset < span_minutes and (
-        regular_start_offset > span_minutes
-        or (span_minutes - regular_start_offset) % interval_minutes
-    ):
-        raise ValueError(
-            "collection window must end on a regular collection interval"
-        )
-
-    schedule: list[dt.datetime] = []
-    for day in dates:
-        current = dt.datetime.combine(day, start_time)
-        for offset in range(
-            0, burst_end_offset + 1, burst_interval_minutes
-        ):
-            schedule.append(current + dt.timedelta(minutes=offset))
-        if burst_end_offset < span_minutes:
-            for offset in range(
-                regular_start_offset, span_minutes + 1, interval_minutes
-            ):
-                schedule.append(current + dt.timedelta(minutes=offset))
-    return tuple(schedule)
+    offsets = _burst_regular_offsets(
+        int(span_seconds // 60),
+        burst_minutes=burst_minutes,
+        burst_interval_minutes=burst_interval_minutes,
+        interval_minutes=interval_minutes,
+    )
+    return tuple(
+        dt.datetime.combine(day, start_time) + dt.timedelta(minutes=offset)
+        for day in dates
+        for offset in offsets
+    )
 
 
 def _build_until_midnight_schedule(
@@ -155,35 +150,15 @@ def _build_until_midnight_schedule(
     for prev, cur in zip(dates, dates[1:]):
         if (cur - prev).days != 1:
             raise ValueError("until-midnight collection requires consecutive dates")
-    if burst_minutes < 0:
-        raise ValueError("initial burst duration must not be negative")
-    if burst_interval_minutes <= 0:
-        raise ValueError("initial burst interval must be positive")
-    if interval_minutes <= 0:
-        raise ValueError("collection interval must be positive")
-    if burst_minutes % burst_interval_minutes:
-        raise ValueError("initial burst duration must be divisible by its interval")
-
     start = dt.datetime.combine(dates[0], start_time)
     end = dt.datetime.combine(dates[-1] + dt.timedelta(days=1), dt.time.min)
-    span_minutes = int((end - start).total_seconds() // 60)
-    burst_end_offset = min(burst_minutes, span_minutes)
-    if burst_end_offset % burst_interval_minutes:
-        raise ValueError("collection window must end on an initial burst interval")
-    if (span_minutes - burst_end_offset) % interval_minutes:
-        raise ValueError("collection window must end on a regular collection interval")
-
-    schedule = [
-        start + dt.timedelta(minutes=offset)
-        for offset in range(0, burst_end_offset + 1, burst_interval_minutes)
-    ]
-    schedule.extend(
-        start + dt.timedelta(minutes=offset)
-        for offset in range(
-            burst_end_offset + interval_minutes, span_minutes + 1, interval_minutes
-        )
+    offsets = _burst_regular_offsets(
+        int((end - start).total_seconds() // 60),
+        burst_minutes=burst_minutes,
+        burst_interval_minutes=burst_interval_minutes,
+        interval_minutes=interval_minutes,
     )
-    return tuple(schedule)
+    return tuple(start + dt.timedelta(minutes=offset) for offset in offsets)
 
 
 def cleanup_time(
@@ -203,40 +178,14 @@ def window_id(dates: tuple[dt.date, ...]) -> str:
 def render_timer_unit(
     identifier: str, schedule: tuple[dt.datetime, ...], timezone: str
 ) -> str:
-    lines = [
-        "[Unit]",
-        "Description=SNU Class Checker bounded enrollment collection",
-        "",
-        "[Timer]",
-        f"Unit={COLLECTOR_TIMER_PREFIX}{identifier}.service",
-        "AccuracySec=1s",
-        "Persistent=false",
-    ]
-    lines.extend(
-        f"OnCalendar={_calendar_timestamp(value, timezone)}" for value in schedule
-    )
-    lines.extend(("", "[Install]", "WantedBy=timers.target", ""))
-    return "\n".join(lines)
+    return _common.render_timer_unit("enrollment", identifier, schedule, timezone)
 
 
 def render_cleanup_timer_unit(
     identifier: str, cleanup: dt.datetime, timezone: str
 ) -> str:
-    return "\n".join(
-        (
-            "[Unit]",
-            "Description=SNU Class Checker bounded enrollment cleanup",
-            "",
-            "[Timer]",
-            f"Unit={CLEANUP_TIMER_PREFIX}{identifier}.service",
-            f"OnCalendar={_calendar_timestamp(cleanup, timezone)}",
-            "AccuracySec=1s",
-            "Persistent=true",
-            "",
-            "[Install]",
-            "WantedBy=timers.target",
-            "",
-        )
+    return _common.render_cleanup_timer_unit(
+        "enrollment", identifier, cleanup, timezone
     )
 
 
@@ -255,28 +204,13 @@ def render_window_environment(
         enrollment_windows = f"{dates[0].isoformat()}..{after.isoformat()}"
     else:
         enrollment_windows = ",".join(day.isoformat() for day in dates)
-    return "\n".join(
-        (
-            f"COUNT_YEAR={year}",
-            f"COUNT_SEM={semester}",
-            "COUNT_MODE=enrollment",
-            f"COLLECTION_TIMEZONE={timezone}",
-            "CART_WINDOWS=",
-            f"ENROLL_WINDOWS={enrollment_windows}",
-            "CRAWL_LOCK_TIMEOUT=900",
-            "",
-        )
+    return _common.render_window_environment(
+        "enrollment", enrollment_windows, year, semester, timezone
     )
 
 
 def _existing_window_ids(unit_dir: Path) -> set[str]:
-    identifiers: set[str] = set()
-    for prefix in (COLLECTOR_TIMER_PREFIX, CLEANUP_TIMER_PREFIX):
-        for path in unit_dir.glob(f"{prefix}*.timer"):
-            identifier = path.name[len(prefix) : -len(".timer")]
-            if WINDOW_ID_PATTERN.fullmatch(identifier):
-                identifiers.add(identifier)
-    return identifiers
+    return _common._existing_window_ids(unit_dir, "enrollment")
 
 
 def install_window(
@@ -298,32 +232,6 @@ def install_window(
     until_midnight: bool = False,
 ) -> tuple[str, str]:
     """Render one enrollment window and optionally activate its user timers."""
-    unit_dir = unit_dir or default_unit_dir()
-    identifier = window_id(dates)
-    existing = _existing_window_ids(unit_dir)
-    conflicting = existing - {identifier}
-    if conflicting:
-        values = ", ".join(sorted(conflicting))
-        raise RuntimeError(f"another bounded enrollment window is installed: {values}")
-    if not no_start and not disable_broad_timer and _broad_timer_conflict(systemctl):
-        raise RuntimeError(
-            "class-checker.update-counts.timer is active or enabled; disable it "
-            "or pass --disable-broad-timer before starting a bounded window"
-        )
-
-    templates = {
-        "class-checker.enrollment@.service": project_root
-        / "systemd"
-        / "class-checker.enrollment@.service",
-        "class-checker.enrollment-cleanup@.service": project_root
-        / "systemd"
-        / "class-checker.enrollment-cleanup@.service",
-    }
-    for name, source in templates.items():
-        if not source.is_file():
-            raise RuntimeError(f"missing reusable unit template: {source}")
-        _atomic_write(unit_dir / name, source.read_text(encoding="utf-8"), 0o644)
-
     schedule = build_collection_schedule(
         dates,
         start_time,
@@ -333,41 +241,21 @@ def install_window(
         interval_minutes=interval_minutes,
         until_midnight=until_midnight,
     )
-    _atomic_write(
-        unit_dir / f"{COLLECTOR_TIMER_PREFIX}{identifier}.timer",
-        render_timer_unit(identifier, schedule, timezone),
-        0o644,
-    )
-    _atomic_write(
-        unit_dir / f"{CLEANUP_TIMER_PREFIX}{identifier}.timer",
-        render_cleanup_timer_unit(
-            identifier,
-            cleanup_time(dates[-1], end_time, until_midnight=until_midnight),
-            timezone,
-        ),
-        0o644,
-    )
-    _atomic_write(
-        unit_dir / f"class-checker.enrollment-window-{identifier}.env",
+    return _common.install_window(
+        "enrollment",
+        window_id(dates),
+        schedule,
+        cleanup_time(dates[-1], end_time, until_midnight=until_midnight),
         render_window_environment(
             dates, year, semester, timezone, until_midnight=until_midnight
         ),
-        0o600,
+        timezone,
+        project_root=project_root,
+        unit_dir=unit_dir,
+        systemctl=systemctl,
+        no_start=no_start,
+        disable_broad_timer=disable_broad_timer,
     )
-
-    collector_timer = f"{COLLECTOR_TIMER_PREFIX}{identifier}.timer"
-    cleanup_timer = f"{CLEANUP_TIMER_PREFIX}{identifier}.timer"
-    if not no_start:
-        _systemctl(systemctl, ["daemon-reload"])
-        if disable_broad_timer:
-            _systemctl(
-                systemctl,
-                ["disable", "--now", "class-checker.update-counts.timer"],
-                tolerate_unit_missing=True,
-            )
-        _systemctl(systemctl, ["enable", "--now", collector_timer])
-        _systemctl(systemctl, ["enable", "--now", cleanup_timer])
-    return collector_timer, cleanup_timer
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -403,26 +291,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="collect continuously through the nights (ignoring --end-time) "
         "until midnight after the last date; dates must be consecutive",
     )
-    parser.add_argument("--year", required=True)
-    parser.add_argument("--semester", required=True)
-    parser.add_argument(
-        "--timezone",
-        default=os.environ.get("COLLECTION_TIMEZONE", "Asia/Seoul"),
-    )
-    parser.add_argument("--unit-dir", type=Path, default=default_unit_dir())
-    parser.add_argument("--systemctl", default=os.environ.get("SYSTEMCTL", "systemctl"))
-    parser.add_argument(
-        "--no-start",
-        action="store_true",
-        help="render/install units without enabling or starting timers",
-    )
-    parser.add_argument(
-        "--disable-broad-timer",
-        action="store_true",
-        help="disable the old broad count timer before starting this window",
-    )
-    parser.add_argument("--dry-run", action="store_true")
-    return parser
+    return _common.add_common_window_args(parser)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -447,18 +316,12 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    identifier = window_id(dates)
-    cleanup = cleanup_time(dates[-1], end_time, until_midnight=args.until_midnight)
-    if args.dry_run:
-        print(f"window={identifier} collector_runs={len(schedule)}")
-        print("collector_schedule:")
-        for value in schedule:
-            print(f"  {_calendar_timestamp(value, args.timezone)}")
-        print(f"cleanup_at={_calendar_timestamp(cleanup, args.timezone)}")
-        return 0
-
-    try:
-        collector, cleanup_timer = install_window(
+    return _common.run_window_cli(
+        args,
+        window_id(dates),
+        schedule,
+        cleanup_time(dates[-1], end_time, until_midnight=args.until_midnight),
+        lambda: install_window(
             dates,
             start_time,
             end_time,
@@ -473,16 +336,8 @@ def main(argv: list[str] | None = None) -> int:
             burst_interval_minutes=args.burst_interval,
             interval_minutes=args.interval,
             until_midnight=args.until_midnight,
-        )
-    except (OSError, RuntimeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    print(f"installed {collector} and {cleanup_timer} in {args.unit_dir}")
-    if args.no_start:
-        print("timers not started (--no-start)")
-    else:
-        print("timers enabled and started")
-    return 0
+        ),
+    )
 
 
 if __name__ == "__main__":

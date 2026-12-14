@@ -15,7 +15,28 @@ import sqlite3
 import unicodedata
 from pathlib import Path
 
+try:
+    from . import windows
+except ImportError:  # pragma: no cover - direct script execution
+    import windows  # type: ignore[no-redef]
+
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "classes.db"
+
+TERM_CODES = {
+    "spring": "U000200001U000300001",
+    "summer": "U000200001U000300002",
+    "fall": "U000200002U000300001",
+    "winter": "U000200002U000300002",
+}
+TERM_LABELS = {
+    "U000200001U000300001": "1학기",
+    "U000200002U000300001": "2학기",
+    "U000200001U000300002": "여름학기",
+    "U000200002U000300002": "겨울학기",
+}
+SAMPLE_METRICS = ("applied", "cart", "enrolled", "quota", "cancel_vacancy")
+SAMPLE_COLS = ("year", "term", "sbjt_cd", "lt_no", "ts", *SAMPLE_METRICS)
+PASS_COLS = ("year", "term", "ts", "applied", "cart", "enrolled", "full")
 
 # Upcoming terms' catalog, one row per term (scraper/catalog_snapshot.py). The
 # cloud copy is written by the collect-catalog runner; the local copy records
@@ -348,13 +369,43 @@ def connect(path: str | Path = DB_PATH) -> _Conn:
     return _connect_sqlite(path)
 
 
+def connect_remote(
+    *, error_msg: str = "error: TURSO_DATABASE_URL must point at the cloud database"
+):
+    """Connect directly to the cloud Turso database; refuses local/empty URLs."""
+    import libsql
+
+    url = os.environ.get("TURSO_DATABASE_URL", "").strip()
+    if not url.startswith(("libsql://", "https://", "wss://")):
+        raise SystemExit(error_msg)
+    return libsql.connect(
+        url, auth_token=os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+    )
+
+
+def open_local_libsql(dest: str | Path) -> _Conn:
+    """Open a local libSQL catalog file directly, never following TURSO_DATABASE_URL.
+
+    pull runs with the cloud credentials in its environment, and db.connect()
+    follows TURSO_DATABASE_URL — on 2026-10-08 that pointed init_schema at the
+    cloud and rebuilt its class_slots.
+    """
+    import libsql
+
+    dest_str = str(dest)
+    if "://" in dest_str:
+        raise SystemExit(f"error: --dest must be a local file, not {dest_str}")
+    if not os.path.isfile(dest_str):
+        raise SystemExit(f"error: local catalog not found: {dest_str}")
+    return _Conn(libsql.connect(dest_str), "libsql")
+
+
 _TERM_LABEL_CASE = (
     "CASE term "
-    "WHEN 'U000200001U000300001' THEN '1학기' "
-    "WHEN 'U000200002U000300001' THEN '2학기' "
-    "WHEN 'U000200001U000300002' THEN '여름학기' "
-    "WHEN 'U000200002U000300002' THEN '겨울학기' "
-    "ELSE term END"
+    + " ".join(
+        f"WHEN '{code}' THEN '{label}'" for code, label in TERM_LABELS.items()
+    )
+    + " ELSE term END"
 )
 
 
@@ -375,6 +426,22 @@ def _add_slot_room(conn) -> None:
     conn.executescript(SCHEMA)   # recreates idx_slots_cell, dropped with the old table
 
 
+_COLUMN_MIGRATIONS = (
+    ("classes", "grade", "TEXT"),
+    ("classes", "college", "TEXT"),
+    ("classes", "quota_returning", "INTEGER"),
+    ("classes", "cart", "INTEGER"),
+    ("classes", "room", "TEXT"),
+    ("classes", "language", "TEXT"),
+    ("classes", "status", "TEXT"),
+    ("classes", "grading", "TEXT"),
+    ("classes", "grading_switch", "TEXT"),
+    ("classes", "cancel_vacancy", "INTEGER"),
+    ("count_samples", "cancel_vacancy", "INTEGER"),
+    ("count_passes", "full", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     # migrate old cell-crawl class_slots (slot_code, no end_time) -> exact-time
@@ -386,34 +453,15 @@ def init_schema(conn: sqlite3.Connection) -> None:
     elif cols and "room" not in cols:
         _add_slot_room(conn)
     # add newer columns to older catalogs; NULL until the next Excel refresh
-    ccols = [r[1] for r in conn.execute("PRAGMA table_info(classes)").fetchall()]
-    if ccols and "grade" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN grade TEXT")
-    if ccols and "college" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN college TEXT")
-    if ccols and "quota_returning" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN quota_returning INTEGER")
-    if ccols and "cart" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN cart INTEGER")
-    if ccols and "room" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN room TEXT")
-    if ccols and "language" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN language TEXT")
-    if ccols and "status" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN status TEXT")
-    if ccols and "grading" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN grading TEXT")
-    if ccols and "grading_switch" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN grading_switch TEXT")
-    if ccols and "cancel_vacancy" not in ccols:
-        conn.execute("ALTER TABLE classes ADD COLUMN cancel_vacancy INTEGER")
-    scols = [r[1] for r in conn.execute("PRAGMA table_info(count_samples)").fetchall()]
-    if scols and "cancel_vacancy" not in scols:
-        conn.execute("ALTER TABLE count_samples ADD COLUMN cancel_vacancy INTEGER")
-    pcols = [r[1] for r in conn.execute("PRAGMA table_info(count_passes)").fetchall()]
-    if pcols and "full" not in pcols:
-        conn.execute("ALTER TABLE count_passes ADD COLUMN full INTEGER NOT NULL "
-                     "DEFAULT 0")
+    table_cols: dict[str, set[str]] = {}
+    for table, col, col_type in _COLUMN_MIGRATIONS:
+        if table not in table_cols:
+            table_cols[table] = {
+                r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+        if table_cols[table] and col not in table_cols[table]:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}")
+            table_cols[table].add(col)
     # migrate old single-PK terms (term-only) -> composite (year, term) so the
     # same code can coexist across years. Backfill labels from existing classes.
     pk = [r[1] for r in conn.execute("PRAGMA table_info(terms)").fetchall() if r[5]]
@@ -432,8 +480,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     # Every per-term roster read (cloud bootstrap, sampling, the catalog
     # overlay) filters on (year, term); the UNIQUE autoindex leads with year
     # alone, so each read scanned every class of the year (~16.7k for 2026).
-    ccols = [r[1] for r in conn.execute("PRAGMA table_info(classes)").fetchall()]
-    if "term" in ccols:
+    if "term" in table_cols["classes"]:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_classes_term "
                      "ON classes(year, term)")
     ensure_sample_key_unique(conn)
@@ -471,8 +518,6 @@ def ensure_sample_key_unique(conn) -> bool:
     conn.execute(f"CREATE UNIQUE INDEX idx_samples_key ON count_samples({cols})")
     return True
 
-
-SAMPLE_METRICS = ("applied", "cart", "enrolled", "quota", "cancel_vacancy")
 
 # How often a pass re-states every class instead of only the ones that moved.
 # Overridable so a bounded window worker can be told to keyframe more often.
@@ -534,16 +579,12 @@ def backfill_delta_tables(conn: sqlite3.Connection) -> dict:
                                *(None for _ in SAMPLE_METRICS)))
     if live:
         insert_chunked(
-            conn, "count_latest",
-            ["year", "term", "sbjt_cd", "lt_no", "ts", *SAMPLE_METRICS],
+            conn, "count_latest", SAMPLE_COLS,
             [(k[0], k[1], k[2], k[3], v["ts"],
               *(v.get(name) for name in SAMPLE_METRICS))
              for k, v in live.items()])
     if tombstones:
-        insert_chunked(
-            conn, "count_samples",
-            ["year", "term", "sbjt_cd", "lt_no", "ts", *SAMPLE_METRICS],
-            tombstones)
+        insert_chunked(conn, "count_samples", SAMPLE_COLS, tombstones)
     conn.commit()
     return {"passes": passes, "latest": len(live), "retired": len(tombstones)}
 
@@ -890,14 +931,11 @@ def _collection_now():
     Sample timestamps are stored as naive local strings; a runner whose
     process timezone differs (e.g. a UTC CI host) must not mix offsets into
     the 인원 추이 series."""
-    from datetime import datetime
+    if not windows.collection_timezone():
+        from datetime import datetime
 
-    name = (os.environ.get("COLLECTION_TIMEZONE") or "").strip()
-    if not name:
         return datetime.now()
-    from zoneinfo import ZoneInfo
-
-    return datetime.now(ZoneInfo(name)).replace(tzinfo=None)
+    return windows.now_local().replace(tzinfo=None)
 
 
 def sample_counts(conn: sqlite3.Connection, year_terms, ts: str | None = None,
@@ -998,14 +1036,8 @@ def sample_counts(conn: sqlite3.Connection, year_terms, ts: str | None = None,
             conn.execute(
                 "DELETE FROM count_latest WHERE year=? AND term=? AND "
                 "sbjt_cd=? AND lt_no=?", (year, term, sbjt_cd, lt_no))
-        insert_chunked(
-            conn, "count_samples",
-            ["year", "term", "sbjt_cd", "lt_no", "ts", *SAMPLE_METRICS], samples,
-            ignore=True)
-        insert_chunked(
-            conn, "count_latest",
-            ["year", "term", "sbjt_cd", "lt_no", "ts", *SAMPLE_METRICS], current,
-            replace=True)
+        insert_chunked(conn, "count_samples", SAMPLE_COLS, samples, ignore=True)
+        insert_chunked(conn, "count_latest", SAMPLE_COLS, current, replace=True)
         record_pass(conn, year, term, ts, applied=collect_applied,
                     cart=collect_cart, enrolled=collect_enrolled,
                     full=keyframe)
@@ -1101,12 +1133,6 @@ def is_closed(conn: sqlite3.Connection, year: str, term: str) -> bool:
     return bool(r and r[0])
 
 
-def closed_map(conn: sqlite3.Connection) -> dict:
-    """{(year, term): forced_at} for every closed term (used by the trend export)."""
-    return {(r[0], r[1]): r[2] for r in conn.execute(
-        "SELECT year, term, forced_at FROM count_state WHERE closed=1").fetchall()}
-
-
 def list_terms(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT term, year, label FROM terms ORDER BY year DESC, term"
@@ -1152,6 +1178,10 @@ def list_gradings(conn: sqlite3.Connection) -> list[str]:
     return [r["grading"] for r in rows]
 
 
+def _in_clause(items) -> str:
+    return ",".join("?" * len(items))
+
+
 def _search_where(*, term=None, year=None, name="", professor="", department="",
                   classifications=None, levels=None, grades=None,
                   gradings=None, switchable=None,
@@ -1170,24 +1200,15 @@ def _search_where(*, term=None, year=None, name="", professor="", department="",
         where.append("c.professor LIKE ?"); params.append(f"%{professor}%")
     if department:
         where.append("c.department LIKE ?"); params.append(f"%{department}%")
-    if classifications:
-        qmarks = ",".join("?" * len(classifications))
-        where.append("EXISTS (SELECT 1 FROM json_each(c.classification) je "
-                     f"WHERE je.value IN ({qmarks}))")
-        params.extend(classifications)
-    if levels:
-        qmarks = ",".join("?" * len(levels))
-        where.append("EXISTS (SELECT 1 FROM json_each(c.classification) je "
-                     f"WHERE je.value IN ({qmarks}))")
-        params.extend(levels)
-    if grades:
-        qmarks = ",".join("?" * len(grades))
-        where.append(f"c.grade IN ({qmarks})")
-        params.extend(grades)
-    if gradings:
-        qmarks = ",".join("?" * len(gradings))
-        where.append(f"c.grading IN ({qmarks})")
-        params.extend(gradings)
+    for group in (classifications, levels):
+        if group:
+            where.append("EXISTS (SELECT 1 FROM json_each(c.classification) je "
+                         f"WHERE je.value IN ({_in_clause(group)}))")
+            params.extend(group)
+    for col, values in (("c.grade", grades), ("c.grading", gradings)):
+        if values:
+            where.append(f"{col} IN ({_in_clause(values)})")
+            params.extend(values)
     if switchable:
         where.append("c.grading_switch = 'Y'")
     if day_index is not None or period is not None:
@@ -1248,6 +1269,17 @@ def _slots_by_id(conn: sqlite3.Connection, ids: list[int],
     return by_id
 
 
+def _hydrate_classes(conn: sqlite3.Connection, raw_rows) -> list[dict]:
+    classes = [dict(r) for r in raw_rows]
+    if not classes:
+        return []
+    by_id = _slots_by_id(conn, [c["id"] for c in classes])
+    for c in classes:
+        c["classification"] = json.loads(c["classification"] or "[]")
+        c["slots"] = by_id.get(c["id"], [])
+    return classes
+
+
 def search(conn: sqlite3.Connection, *, limit: int | None = 500,
            offset: int = 0, **filters) -> list[dict]:
     """Filter classes (term+year pin one semester). limit=None returns every match
@@ -1264,14 +1296,7 @@ def search(conn: sqlite3.Connection, *, limit: int | None = 500,
     elif offset:
         sql += " LIMIT -1 OFFSET ?"; params.append(offset)
 
-    classes = [dict(r) for r in conn.execute(sql, params).fetchall()]
-    if not classes:
-        return []
-    by_id = _slots_by_id(conn, [c["id"] for c in classes])
-    for c in classes:
-        c["classification"] = json.loads(c["classification"] or "[]")
-        c["slots"] = by_id.get(c["id"], [])
-    return classes
+    return _hydrate_classes(conn, conn.execute(sql, params).fetchall())
 
 
 def iter_classes(conn: sqlite3.Connection, *, page: int = 2000, **filters):
@@ -1317,20 +1342,20 @@ def lookup(conn: sqlite3.Connection,
     same course code in different years doesn't collide)."""
     if not keys:
         return []
-    conds = " OR ".join(["(year=? AND term=? AND sbjt_cd=? AND lt_no=?)"] * len(keys))
-    params = [x for k in keys for x in k]
-    classes = [dict(r) for r in conn.execute(
-        f"SELECT * FROM classes WHERE {conds}", params).fetchall()]
-    if not classes:
-        return []
-    ids = [c["id"] for c in classes]
-    qs = ",".join("?" * len(ids))
-    by_id: dict[int, list] = {i: [] for i in ids}
-    _group_slots(conn.execute(_SLOT_ROWS.format(qs=qs), ids).fetchall(), by_id)
-    for c in classes:
-        c["classification"] = json.loads(c["classification"] or "[]")
-        c["slots"] = by_id.get(c["id"], [])
-    return classes
+    chunk_size = _MAX_PARAMS_PER_STATEMENT // 4
+    raw_rows = []
+    seen_ids: set[int] = set()
+    for i in range(0, len(keys), chunk_size):
+        chunk = keys[i:i + chunk_size]
+        conds = " OR ".join(
+            ["(year=? AND term=? AND sbjt_cd=? AND lt_no=?)"] * len(chunk)
+        )
+        params = [x for k in chunk for x in k]
+        for r in conn.execute(f"SELECT * FROM classes WHERE {conds}", params).fetchall():
+            if r["id"] not in seen_ids:
+                seen_ids.add(r["id"])
+                raw_rows.append(r)
+    return _hydrate_classes(conn, raw_rows)
 
 
 def start_run(conn: sqlite3.Connection, terms: list[str]) -> int:

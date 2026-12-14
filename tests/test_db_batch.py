@@ -4,6 +4,7 @@ import sqlite3
 import unittest
 
 from scraper import db
+from tests._helpers import make_memory_db
 
 
 class _CountingConn:
@@ -30,9 +31,7 @@ class _CountingConn:
 
 class SampleCountsBatchingTests(unittest.TestCase):
     def _conn(self, n_classes: int) -> _CountingConn:
-        raw = sqlite3.connect(":memory:")
-        raw.row_factory = sqlite3.Row
-        db.init_schema(db._Conn(raw, "sqlite"))
+        raw = make_memory_db()
         raw.executemany(
             "INSERT INTO classes (year, shtm_fg, deta_shtm_fg, term, sbjt_cd,"
             " lt_no, subh_cd, name, applied, quota)"

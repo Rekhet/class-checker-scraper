@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime as dt
 import os
-import stat
 import subprocess
 import sys
 import tempfile
@@ -22,15 +21,54 @@ from scripts.start_cart_window import (
     validate_year,
     window_id,
 )
+from tests._helpers import write_executable as _executable
 
 
 ROOT = Path(__file__).resolve().parents[1]
+START_CART = ROOT / "scripts" / "start_cart_window.py"
 CLEANUP = ROOT / "scripts" / "cleanup_cart_window.py"
 
 
-def _executable(path: Path, content: str) -> None:
-    path.write_text(content, encoding="utf-8")
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+def _run_script(
+    script: Path,
+    args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script), *args],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _run_cleanup(
+    unit_dir: Path,
+    fake_systemctl: Path,
+    *extra: str,
+    wait_timeout: str = "2",
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return _run_script(
+        CLEANUP,
+        [
+            "--window-id",
+            "20260804",
+            "--unit-dir",
+            str(unit_dir),
+            "--systemctl",
+            str(fake_systemctl),
+            "--wait-timeout",
+            wait_timeout,
+            "--poll-interval",
+            "0.01",
+            *extra,
+        ],
+        env=env,
+    )
 
 
 class CartWindowScheduleTests(unittest.TestCase):
@@ -124,9 +162,7 @@ class CartWindowScheduleTests(unittest.TestCase):
     def test_launcher_is_idempotent_for_one_window_and_rejects_another(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             unit_dir = Path(tmp) / "user"
-            command = [
-                sys.executable,
-                str(ROOT / "scripts" / "start_cart_window.py"),
+            args = [
                 "--start-date",
                 "2026-08-04",
                 "--year",
@@ -139,15 +175,9 @@ class CartWindowScheduleTests(unittest.TestCase):
                 str(unit_dir),
                 "--no-start",
             ]
-            first = subprocess.run(command, cwd=ROOT, check=False, capture_output=True, text=True)
-            second = subprocess.run(command, cwd=ROOT, check=False, capture_output=True, text=True)
-            other = subprocess.run(
-                [*command[:2], "--start-date", "2026-08-05", *command[4:]],
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            first = _run_script(START_CART, args)
+            second = _run_script(START_CART, args)
+            other = _run_script(START_CART, ["--start-date", "2026-08-05", *args[2:]])
 
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertEqual(second.returncode, 0, second.stderr)
@@ -176,8 +206,6 @@ class CartWindowScheduleTests(unittest.TestCase):
                 "exit 0\n",
             )
             base = [
-                sys.executable,
-                str(ROOT / "scripts" / "start_cart_window.py"),
                 "--start-date",
                 "2026-08-04",
                 "--year",
@@ -191,18 +219,11 @@ class CartWindowScheduleTests(unittest.TestCase):
             ]
             env = os.environ.copy()
             env["SYSTEMCTL_LOG"] = str(log)
-            blocked = subprocess.run(base, cwd=ROOT, env=env, check=False, capture_output=True, text=True)
+            blocked = _run_script(START_CART, base, env=env)
             self.assertNotEqual(blocked.returncode, 0)
             self.assertFalse((unit_dir / "class-checker.cart@20260804.timer").exists())
 
-            allowed = subprocess.run(
-                [*base, "--disable-broad-timer"],
-                cwd=ROOT,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            allowed = _run_script(START_CART, [*base, "--disable-broad-timer"], env=env)
             self.assertEqual(allowed.returncode, 0, allowed.stderr)
             commands = log.read_text(encoding="utf-8")
             self.assertIn("disable --now class-checker.update-counts.timer", commands)
@@ -211,10 +232,9 @@ class CartWindowScheduleTests(unittest.TestCase):
     def test_dry_run_prints_schedule_without_writing_units(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             unit_dir = Path(tmp) / "user"
-            result = subprocess.run(
+            result = _run_script(
+                START_CART,
                 [
-                    sys.executable,
-                    str(ROOT / "scripts" / "start_cart_window.py"),
                     "--start-date",
                     "2026-08-04",
                     "--year",
@@ -227,10 +247,6 @@ class CartWindowScheduleTests(unittest.TestCase):
                     str(unit_dir),
                     "--dry-run",
                 ],
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
-                text=True,
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -280,27 +296,7 @@ class CartWindowCleanupTests(unittest.TestCase):
                     "CRAWL_LOCK_PATH": str(root / "crawl.lock"),
                 }
             )
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLEANUP),
-                    "--window-id",
-                    "20260804",
-                    "--unit-dir",
-                    str(unit_dir),
-                    "--systemctl",
-                    str(fake_systemctl),
-                    "--wait-timeout",
-                    "2",
-                    "--poll-interval",
-                    "0.01",
-                ],
-                cwd=ROOT,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            result = _run_cleanup(unit_dir, fake_systemctl, env=env)
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(timer.exists())
@@ -341,27 +337,7 @@ class CartWindowCleanupTests(unittest.TestCase):
 
             env = os.environ.copy()
             env["SYSTEMCTL_LOG"] = str(log)
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLEANUP),
-                    "--window-id",
-                    "20260804",
-                    "--unit-dir",
-                    str(unit_dir),
-                    "--systemctl",
-                    str(fake_systemctl),
-                    "--wait-timeout",
-                    "2",
-                    "--poll-interval",
-                    "0.01",
-                ],
-                cwd=ROOT,
-                env=env,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            result = _run_cleanup(unit_dir, fake_systemctl, env=env)
 
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("collector service result", result.stderr)
@@ -391,26 +367,7 @@ class CartWindowCleanupTests(unittest.TestCase):
             timer.write_text("placeholder", encoding="utf-8")
             env_file.write_text("placeholder", encoding="utf-8")
 
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLEANUP),
-                    "--window-id",
-                    "20260804",
-                    "--unit-dir",
-                    str(unit_dir),
-                    "--systemctl",
-                    str(fake_systemctl),
-                    "--wait-timeout",
-                    "2",
-                    "--poll-interval",
-                    "0.01",
-                ],
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            result = _run_cleanup(unit_dir, fake_systemctl)
 
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("collector service not found", result.stderr)
@@ -441,26 +398,7 @@ class CartWindowCleanupTests(unittest.TestCase):
             timer.write_text("placeholder", encoding="utf-8")
             env_file.write_text("placeholder", encoding="utf-8")
 
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLEANUP),
-                    "--window-id",
-                    "20260804",
-                    "--unit-dir",
-                    str(unit_dir),
-                    "--systemctl",
-                    str(fake_systemctl),
-                    "--wait-timeout",
-                    "2",
-                    "--poll-interval",
-                    "0.01",
-                ],
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            result = _run_cleanup(unit_dir, fake_systemctl)
 
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("did not run", result.stderr)
@@ -481,27 +419,12 @@ class CartWindowCleanupTests(unittest.TestCase):
             lock_path = root / "crawl.lock"
 
             with ProcessLock(lock_path, timeout=0):
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(CLEANUP),
-                        "--window-id",
-                        "20260804",
-                        "--unit-dir",
-                        str(unit_dir),
-                        "--systemctl",
-                        str(fake_systemctl),
-                        "--lock-path",
-                        str(lock_path),
-                        "--wait-timeout",
-                        "0.05",
-                        "--poll-interval",
-                        "0.01",
-                    ],
-                    cwd=ROOT,
-                    check=False,
-                    capture_output=True,
-                    text=True,
+                result = _run_cleanup(
+                    unit_dir,
+                    fake_systemctl,
+                    "--lock-path",
+                    str(lock_path),
+                    wait_timeout="0.05",
                 )
 
             self.assertNotEqual(result.returncode, 0)

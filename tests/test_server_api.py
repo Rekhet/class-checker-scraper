@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import http.client
 import json
 import sqlite3
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 import scraper.server as server
 from scraper import db
+from tests._helpers import LiveServerMixin
 
 
 def _catalog(path: Path) -> None:
@@ -33,9 +32,10 @@ def _catalog(path: Path) -> None:
     raw.close()
 
 
-class ServerApiTests(unittest.TestCase):
+class ServerApiTests(LiveServerMixin, unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         tmp = Path(self.tmp.name)
         self.db_path = tmp / "catalog.db"
         _catalog(self.db_path)
@@ -47,34 +47,16 @@ class ServerApiTests(unittest.TestCase):
 
         self.curated_dir = tmp / "scraper"
         self.curated_dir.mkdir()
-        self._patches = [patch.object(server.db, "connect", connect),
-                         patch.object(server, "SERVE_STATIC", False),
-                         patch.object(server, "ADMIN_TOKEN", ""),
-                         patch.object(server, "__file__", str(self.curated_dir / "server.py"))]
-        for p in self._patches:
+        for p in (patch.object(server.db, "connect", connect),
+                  patch.object(server, "SERVE_STATIC", False),
+                  patch.object(server, "ADMIN_TOKEN", ""),
+                  patch.object(server, "__file__", str(self.curated_dir / "server.py"))):
             p.start()
-        self.httpd = server.Server(("127.0.0.1", 0), server.Handler)
-        self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-
-    def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        for p in self._patches:
-            p.stop()
-        self.tmp.cleanup()
+            self.addCleanup(p.stop)
+        self.start_server(server.Server, server.Handler)
 
     def _req(self, method: str, path: str, body=None, headers=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        data = json.dumps(body).encode() if body is not None else None
-        conn.request(method, path, body=data, headers=headers or {})
-        r = conn.getresponse()
-        raw = r.read()
-        conn.close()
-        try:
-            return r.status, json.loads(raw)
-        except ValueError:
-            return r.status, raw
+        return self.http_request(method, path, body=body, headers=headers)
 
     def test_vocabularies_and_search(self) -> None:
         status, out = self._req("GET", "/api/terms")

@@ -20,12 +20,7 @@ import db  # noqa: E402
 import process_lock  # noqa: E402
 
 
-TERM_ALIASES = {
-    "spring": "U000200001U000300001",
-    "fall": "U000200002U000300001",
-    "summer": "U000200001U000300002",
-    "winter": "U000200002U000300002",
-}
+TERM_ALIASES = db.TERM_CODES
 
 
 def normalize_term(value: str | None) -> str | None:
@@ -112,6 +107,17 @@ def analyze_live_records(catalog_rows: list[dict], null_rows: list[dict],
     site_null: list[dict] = []
     ambiguous: list[dict] = []
 
+    def record_observation(row: dict, live: dict, method: str,
+                           bucket: list[dict] | None) -> None:
+        observation_key = (row["id"], live.get("subh_cd", ""),
+                           live.get("cart"), method)
+        if observation_key in seen:
+            return
+        seen.add(observation_key)
+        observed.add(row["id"])
+        if bucket is not None:
+            bucket.append(_row_summary(row, live=live, method=method))
+
     for live in live_records:
         term = (live.get("shtm_fg", "") or "") + (live.get("deta_shtm_fg", "") or "")
         key = (live.get("year", ""), term, live.get("sbjt_cd", ""), live.get("lt_no", ""))
@@ -127,28 +133,16 @@ def analyze_live_records(catalog_rows: list[dict], null_rows: list[dict],
         )
         if class_id is None:
             for row in pool:
-                if row["id"] not in null_by_id:
-                    continue
-                observation_key = (row["id"], live.get("subh_cd", ""),
-                                   live.get("cart"), method)
-                if observation_key in seen:
-                    continue
-                seen.add(observation_key)
-                observed.add(row["id"])
-                ambiguous.append(_row_summary(row, live=live, method=method))
+                if row["id"] in null_by_id:
+                    record_observation(row, live, method, ambiguous)
             continue
-        if class_id not in null_by_id:
+        row = null_by_id.get(class_id)
+        if row is None:
             continue
-        row = null_by_id[class_id]
-        observation_key = (class_id, live.get("subh_cd", ""), live.get("cart"), method)
-        if observation_key in seen:
-            continue
-        seen.add(observation_key)
-        observed.add(class_id)
-        if isinstance(live.get("cart"), int) and live["cart"] >= 0:
-            recoverable.append(_row_summary(row, live=live, method=method))
-        elif live.get("cart") is None:
-            site_null.append(_row_summary(row, live=live, method=method))
+        cart = live.get("cart")
+        bucket = (recoverable if isinstance(cart, int) and cart >= 0
+                  else site_null if cart is None else None)
+        record_observation(row, live, method, bucket)
 
     unseen = [row for row in null_rows if row["id"] not in observed]
     return {

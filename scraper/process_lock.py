@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 
@@ -88,6 +89,24 @@ class ProcessLock:
     def __exit__(self, exc_type, exc, tb) -> bool:
         self.release()
         return False
+
+
+def maybe_lock(*, path=None, timeout=None):
+    """Acquire ProcessLock unless an outer wrapper already holds it."""
+    if os.environ.get(LOCK_HELD_ENV) == "1":
+        return nullcontext()
+    return ProcessLock(path, timeout=timeout)
+
+
+def run_cli(fn, *, path=None, timeout=None) -> int:
+    """Run a CLI entrypoint under maybe_lock(), mapping LockTimeout to EX_TEMPFAIL."""
+    try:
+        with maybe_lock(path=path, timeout=timeout):
+            rc = fn()
+            return 0 if rc is None else int(rc)
+    except LockTimeout as exc:
+        print(f"process lock busy: {exc}", file=sys.stderr)
+        return LOCK_TIMEOUT_EXIT
 
 
 def run_locked(command: list[str], *, path=None, timeout=None) -> int:

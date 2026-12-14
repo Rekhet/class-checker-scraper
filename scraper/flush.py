@@ -4,10 +4,8 @@ confirmation-gated wrapper; this is the bare CLI it calls."""
 from __future__ import annotations
 
 import argparse
-import os
 import pathlib
 import sys
-from contextlib import nullcontext
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import db
@@ -24,9 +22,7 @@ def main() -> None:
     if not args.all and not args.terms:
         ap.error("specify --all or one or more term codes")
 
-    lock = (nullcontext() if os.environ.get(process_lock.LOCK_HELD_ENV) == "1"
-            else process_lock.ProcessLock())
-    with lock:
+    with process_lock.maybe_lock():
         conn = db.connect()
         try:
             db.init_schema(conn)

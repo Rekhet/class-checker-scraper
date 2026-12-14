@@ -7,13 +7,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests._helpers import write_executable
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _stub(bindir: Path, name: str, body: str) -> None:
-    path = bindir / name
-    path.write_text("#!/usr/bin/env bash\n" + body)
-    path.chmod(0o755)
+    write_executable(bindir / name, "#!/usr/bin/env bash\n" + body)
 
 
 class BackupScriptTests(unittest.TestCase):

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from scraper import db, export_json
+from tests._helpers import make_memory_db
 
 
 YEAR, TERM = "2026", "T1"
@@ -18,9 +19,7 @@ CLASSES = (("M100", "001"), ("M200", "002"))
 
 
 def _conn(n: int = 2):
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(raw, "sqlite"))
+    raw = make_memory_db()
     raw.executemany(
         "INSERT INTO classes (year, term, shtm_fg, deta_shtm_fg, sbjt_cd,"
         " lt_no, subh_cd, name, applied, cart, enrolled, quota, cancel_vacancy)"

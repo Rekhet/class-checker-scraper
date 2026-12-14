@@ -7,15 +7,12 @@ import unittest
 
 from scraper import backfill_rooms, db, excel
 from scraper.reseed_roster import reseed
+from tests._helpers import make_memory_db
 
 YEAR, TERM = "2026", "U1U2"
 
 
-def _db():
-    raw = sqlite3.connect(":memory:")
-    raw.row_factory = sqlite3.Row
-    db.init_schema(db._Conn(raw, "sqlite"))
-    return raw
+_db = make_memory_db
 
 
 def _class(conn, cid, code, *, lt_no="001", slots=()):

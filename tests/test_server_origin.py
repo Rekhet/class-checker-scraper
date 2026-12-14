@@ -1,40 +1,30 @@
 from __future__ import annotations
 
-import http.client
-import threading
 import unittest
 from unittest.mock import patch
 
 import scraper.server as server
+from tests._helpers import LiveServerMixin
 
 
-class CrossOriginPostTests(unittest.TestCase):
+class CrossOriginPostTests(LiveServerMixin, unittest.TestCase):
     """Without ADMIN_TOKEN the write endpoints must still refuse a POST that a
     browser sends on behalf of another site (or through DNS rebinding)."""
 
     def setUp(self) -> None:
         # SERVE_STATIC: no database; an accepted /api POST answers 404, a
         # refused one 403 — enough to observe the gate without side effects.
-        self._patches = [patch.object(server, "SERVE_STATIC", True),
-                         patch.object(server, "ADMIN_TOKEN", "")]
-        for p in self._patches:
+        for p in (patch.object(server, "SERVE_STATIC", True),
+                  patch.object(server, "ADMIN_TOKEN", "")):
             p.start()
-        self.httpd = server.Server(("127.0.0.1", 0), server.Handler)
-        self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-
-    def tearDown(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        for p in self._patches:
-            p.stop()
+            self.addCleanup(p.stop)
+        self.start_server(server.Server, server.Handler)
 
     def _post(self, headers: dict) -> int:
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        conn.request("POST", "/api/refresh", body=b"{}",
-                     headers={"Content-Type": "text/plain", **headers})
-        status = conn.getresponse().status
-        conn.close()
+        status, _ = self.http_request(
+            "POST", "/api/refresh", body=b"{}",
+            headers={"Content-Type": "text/plain", **headers},
+        )
         return status
 
     def test_same_origin_browser_post_is_accepted(self) -> None:

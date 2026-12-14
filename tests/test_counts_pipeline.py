@@ -18,6 +18,30 @@ import export_json  # noqa: E402
 
 
 class CountsPipelineTests(unittest.TestCase):
+    def _connection_with_class(self, path: Path):
+        conn = db._connect_sqlite(path)
+        db.init_schema(conn)
+        conn.execute(
+            "INSERT INTO terms(term, year, label) VALUES(?,?,?)",
+            ("fall", "2026", "2026 2학기"),
+        )
+        conn.execute(
+            """INSERT INTO classes
+               (term, year, shtm_fg, deta_shtm_fg, sbjt_cd, lt_no,
+                subh_cd, name, quota, applied, cart, enrolled)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            ("fall", "2026", "fall", "", "C101", "001", "000",
+             "테스트", 30, 12, 7, 4),
+        )
+        conn.commit()
+        return conn
+
+    def _run_single_refresh(self, conn, cls_row: dict, **kwargs):
+        response = {"total": 1, "page_count": 0, "classes": [cls_row]}
+        client = type("Client", (), {"search_page": lambda *_args, **_kwargs: ""})()
+        with patch.object(crawl.parse, "parse_response", return_value=response):
+            return crawl.refresh_counts(conn, client, "2026", "fall", **kwargs)
+
     def test_collection_window_uses_explicit_timezone(self) -> None:
         instant = datetime(2026, 8, 4, 15, 30, tzinfo=timezone.utc)
         with patch.dict(os.environ, {"COLLECTION_TIMEZONE": "Asia/Seoul"}, clear=False):
@@ -58,25 +82,16 @@ class CountsPipelineTests(unittest.TestCase):
     def test_live_counts_match_unique_catalog_class_when_subh_differs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self._connection_with_class(Path(tmp) / "test.db") as conn:
-                response = {
-                    "total": 1,
-                    "page_count": 0,
-                    "classes": [{
+                result = self._run_single_refresh(
+                    conn,
+                    {
                         "shtm_fg": "fall", "deta_shtm_fg": "",
                         "sbjt_cd": "C101", "lt_no": "001", "subh_cd": "007",
                         "name": "테스트", "cart": 21,
-                    }],
-                }
-
-                with patch.object(crawl.parse, "parse_response", return_value=response):
-                    result = crawl.refresh_counts(
-                        conn,
-                        type("Client", (), {"search_page": lambda *_args, **_kwargs: ""})(),
-                        "2026",
-                        "fall",
-                        collect_cart=True,
-                        collect_enrollment=False,
-                    )
+                    },
+                    collect_cart=True,
+                    collect_enrollment=False,
+                )
 
                 row = conn.execute("SELECT cart FROM classes").fetchone()
                 self.assertEqual(result["updated"], 1)
@@ -94,25 +109,16 @@ class CountsPipelineTests(unittest.TestCase):
                      "다른 과목", 30, 8),
                 )
                 conn.commit()
-                response = {
-                    "total": 1,
-                    "page_count": 0,
-                    "classes": [{
+                result = self._run_single_refresh(
+                    conn,
+                    {
                         "shtm_fg": "fall", "deta_shtm_fg": "",
                         "sbjt_cd": "C101", "lt_no": "001", "subh_cd": "007",
                         "name": "테스트", "cart": 21,
-                    }],
-                }
-
-                with patch.object(crawl.parse, "parse_response", return_value=response):
-                    result = crawl.refresh_counts(
-                        conn,
-                        type("Client", (), {"search_page": lambda *_args, **_kwargs: ""})(),
-                        "2026",
-                        "fall",
-                        collect_cart=True,
-                        collect_enrollment=False,
-                    )
+                    },
+                    collect_cart=True,
+                    collect_enrollment=False,
+                )
 
                 rows = conn.execute(
                     "SELECT subh_cd, cart FROM classes ORDER BY subh_cd"
@@ -132,25 +138,16 @@ class CountsPipelineTests(unittest.TestCase):
                      "다른 과목", 30, 8),
                 )
                 conn.commit()
-                response = {
-                    "total": 1,
-                    "page_count": 0,
-                    "classes": [{
+                result = self._run_single_refresh(
+                    conn,
+                    {
                         "shtm_fg": "fall", "deta_shtm_fg": "",
                         "sbjt_cd": "C101", "lt_no": "001", "subh_cd": "007",
                         "name": "확인 불가", "cart": 21,
-                    }],
-                }
-
-                with patch.object(crawl.parse, "parse_response", return_value=response):
-                    result = crawl.refresh_counts(
-                        conn,
-                        type("Client", (), {"search_page": lambda *_args, **_kwargs: ""})(),
-                        "2026",
-                        "fall",
-                        collect_cart=True,
-                        collect_enrollment=False,
-                    )
+                    },
+                    collect_cart=True,
+                    collect_enrollment=False,
+                )
 
                 rows = conn.execute(
                     "SELECT subh_cd, cart FROM classes ORDER BY subh_cd"
@@ -158,28 +155,9 @@ class CountsPipelineTests(unittest.TestCase):
                 self.assertEqual(result["updated"], 0)
                 self.assertEqual([(r[0], r[1]) for r in rows], [("000", 7), ("001", 8)])
 
-    def _connection_with_class(self, path: Path):
-        conn = db._connect_sqlite(path)
-        db.init_schema(conn)
-        conn.execute(
-            "INSERT INTO terms(term, year, label) VALUES(?,?,?)",
-            ("fall", "2026", "2026 2학기"),
-        )
-        conn.execute(
-            """INSERT INTO classes
-               (term, year, shtm_fg, deta_shtm_fg, sbjt_cd, lt_no,
-                subh_cd, name, quota, applied, cart, enrolled)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            ("fall", "2026", "fall", "", "C101", "001", "000",
-             "테스트", 30, 12, 7, 4),
-        )
-        conn.commit()
-        return conn
-
     def test_cart_only_sample_does_not_copy_applied(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self._connection_with_class(Path(tmp) / "test.db") as conn:
-
                 inserted = db.sample_counts(
                     conn,
                     [("2026", "fall")],
@@ -201,24 +179,15 @@ class CountsPipelineTests(unittest.TestCase):
     def test_cart_only_refresh_does_not_update_other_live_counts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self._connection_with_class(Path(tmp) / "test.db") as conn:
-                response = {
-                    "total": 1,
-                    "page_count": 0,
-                    "classes": [{
+                self._run_single_refresh(
+                    conn,
+                    {
                         "shtm_fg": "fall", "deta_shtm_fg": "", "sbjt_cd": "C101",
                         "lt_no": "001", "subh_cd": "000", "applied": 99,
                         "quota": 99, "enrolled": 99, "cart": 21,
-                    }],
-                }
-
-                with patch.object(crawl.parse, "parse_response", return_value=response):
-                    crawl.refresh_counts(
-                        conn,
-                        type("Client", (), {"search_page": lambda *_args, **_kwargs: ""})(),
-                        "2026",
-                        "fall",
-                        cart_only=True,
-                    )
+                    },
+                    cart_only=True,
+                )
 
                 row = conn.execute(
                     "SELECT applied, quota, enrolled, cart FROM classes"
@@ -228,25 +197,16 @@ class CountsPipelineTests(unittest.TestCase):
     def test_enrollment_refresh_does_not_update_cart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self._connection_with_class(Path(tmp) / "test.db") as conn:
-                response = {
-                    "total": 1,
-                    "page_count": 0,
-                    "classes": [{
+                self._run_single_refresh(
+                    conn,
+                    {
                         "shtm_fg": "fall", "deta_shtm_fg": "", "sbjt_cd": "C101",
                         "lt_no": "001", "subh_cd": "000", "applied": 99,
                         "quota": 99, "enrolled": 99, "cart": 21,
-                    }],
-                }
-
-                with patch.object(crawl.parse, "parse_response", return_value=response):
-                    crawl.refresh_counts(
-                        conn,
-                        type("Client", (), {"search_page": lambda *_args, **_kwargs: ""})(),
-                        "2026",
-                        "fall",
-                        collect_cart=False,
-                        collect_enrollment=True,
-                    )
+                    },
+                    collect_cart=False,
+                    collect_enrollment=True,
+                )
 
                 row = conn.execute(
                     "SELECT applied, quota, enrolled, cart FROM classes"
@@ -454,21 +414,7 @@ class CountsPipelineTests(unittest.TestCase):
             old_out = export_json.OUT
             export_json.OUT = out
             try:
-                with db._connect_sqlite(Path(tmp) / "test.db") as conn:
-                    db.init_schema(conn)
-                    conn.execute(
-                        "INSERT INTO terms(term, year, label) VALUES(?,?,?)",
-                        ("fall", "2026", "2026 2학기"),
-                    )
-                    conn.execute(
-                        """INSERT INTO classes
-                           (term, year, shtm_fg, deta_shtm_fg, sbjt_cd, lt_no,
-                            subh_cd, name, quota, applied, cart, enrolled)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        ("fall", "2026", "fall", "", "C101", "001", "000",
-                         "테스트", 30, 12, 7, 4),
-                    )
-                    conn.commit()
+                with self._connection_with_class(Path(tmp) / "test.db") as conn:
                     db.sample_counts(
                         conn, [("2026", "fall")], ts="2026-08-04T09:00:00",
                         collect_cart=True, collect_enrolled=False,
@@ -486,10 +432,6 @@ class CountsPipelineTests(unittest.TestCase):
             self.assertTrue((out / "trend" / "trend_2026_fall.json").exists())
             index = (classes_dir / "index.json").read_text(encoding="utf-8")
             self.assertIn('"trend":"trend_2026_fall.json"', index)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class StrictSamplingTests(unittest.TestCase):
@@ -525,3 +467,7 @@ class SlowSlotDefaultTests(unittest.TestCase):
                if k != "ENROLL_SLOW_SLOT_MINUTES"}
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(crawl._slow_slot_minutes(), 60)
+
+
+if __name__ == "__main__":
+    unittest.main()

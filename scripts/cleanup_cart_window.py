@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -13,63 +11,38 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scraper"))
 import process_lock  # noqa: E402
 
+try:
+    from . import _window_common as _common
+except ImportError:  # pragma: no cover - direct script execution
+    import _window_common as _common  # type: ignore[no-redef]
 
-WINDOW_ID_PATTERNS = {
-    "cart": re.compile(r"^[0-9]{8}$"),
-    "enrollment": re.compile(r"^[0-9]{8}(?:-[0-9]{8})+$"),
-}
-UNIT_NOT_FOUND = 5
+
+WINDOW_ID_PATTERNS = {k: spec.id_pattern for k, spec in _common.WINDOW_SPECS.items()}
+UNIT_NOT_FOUND = _common.UNIT_NOT_FOUND
+default_unit_dir = _common.default_unit_dir
+_systemctl = _common._systemctl
 
 
 def _window_prefixes(kind: str) -> tuple[str, str, str]:
-    if kind == "cart":
-        return (
-            "class-checker.cart@",
-            "class-checker.cart-cleanup@",
-            "class-checker.cart-window-",
-        )
-    if kind == "enrollment":
-        return (
-            "class-checker.enrollment@",
-            "class-checker.enrollment-cleanup@",
-            "class-checker.enrollment-window-",
-        )
-    raise ValueError(f"unsupported bounded window kind: {kind!r}")
+    spec = _common.get_window_spec(kind)
+    return (spec.collector_prefix, spec.cleanup_prefix, spec.env_prefix)
 
 
-def default_unit_dir() -> Path:
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    return config_home / "systemd" / "user"
-
-
-def _systemctl(
-    executable: str, arguments: list[str], *, tolerate_unit_missing: bool = False
-) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        [executable, "--user", *arguments],
-        check=False,
-        capture_output=True,
-        text=True,
+def _service_property(
+    executable: str, service: str, property_name: str
+) -> str | None:
+    result = _systemctl(
+        executable,
+        ["show", service, "-p", property_name, "--value"],
+        tolerate_unit_missing=True,
     )
-    accepted = {0}
-    if tolerate_unit_missing:
-        accepted.add(UNIT_NOT_FOUND)
-    if result.returncode not in accepted:
-        detail = (result.stderr or result.stdout).strip()
-        raise RuntimeError(
-            f"systemctl {' '.join(arguments)} failed ({result.returncode})"
-            + (f": {detail}" if detail else "")
-        )
-    return result
+    if result.returncode == UNIT_NOT_FOUND:
+        return None
+    return result.stdout.strip()
 
 
 def _service_state(executable: str, service: str) -> str:
-    result = _systemctl(
-        executable,
-        ["show", service, "-p", "ActiveState", "--value"],
-        tolerate_unit_missing=True,
-    )
-    return result.stdout.strip()
+    return _service_property(executable, service, "ActiveState") or ""
 
 
 def wait_for_service_inactive(
@@ -86,19 +59,6 @@ def wait_for_service_inactive(
         if time.monotonic() >= deadline:
             raise TimeoutError(f"collector service remained active: {service}")
         time.sleep(min(max(0.01, poll_interval), max(0.01, deadline - time.monotonic())))
-
-
-def _service_property(
-    executable: str, service: str, property_name: str
-) -> str | None:
-    result = _systemctl(
-        executable,
-        ["show", service, "-p", property_name, "--value"],
-        tolerate_unit_missing=True,
-    )
-    if result.returncode == UNIT_NOT_FOUND:
-        return None
-    return result.stdout.strip()
 
 
 def verify_service_succeeded(executable: str, service: str) -> None:

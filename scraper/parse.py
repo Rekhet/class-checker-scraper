@@ -175,7 +175,7 @@ def parse_response(html: str) -> dict:
     """Parse one result page into {query_slot, total, classes:[...]}."""
     soup = BeautifulSoup(html, _PARSER)
     slot = _query_slot(soup)
-    year = label_year = ""
+    year = ""
     el = soup.find("input", id="srchOpenSchyy")
     if el:
         year = el.get("value", "").strip()
