@@ -2,6 +2,12 @@
 
 ## Status
 
+2026-10-30 local UX follow-up (not deployed): the finder summary now shows
+current-term schedule-based free rooms and past-term estimates as separate
+counts. The page also explains that `지금` changes the weekday/time, not the
+selected term. Room selection and occupancy calculations are unchanged.
+See [follow-up results and remaining work](../plans/2026-10-30-web-ux-fixes.md).
+
 Design approved section by section by the owner on 2026-10-09 (3 sections +
 an interactive HTML mock on real 2026 2학기 data). Implemented and published
 2026-10-09: scraper `01ce0d3`, `7065451` (normalizer, `rooms-index.json`);
@@ -122,8 +128,8 @@ schedule), added to `PAGE_FOR_ROUTE`.
 - Changing campus clears the building filter (another campus has other
   buildings; found while testing the mock).
 - A room is free when none of its meetings that day overlaps [start, end).
-- Summary line: day/time · campus · N free rooms · M buildings; a note that
-  only classes are known, and how many free rooms are `추정`.
+- Summary line: day/time · campus · N current-term schedule-based free rooms ·
+  P past-term estimates · M buildings; a note that only classes are known.
 - Groups by building, ordered numerically (`10-1` after `10`); first three
   open, the rest collapsed; with a building filter, all open.
 - Each room: name (link to its schedule) and either the next class that day
