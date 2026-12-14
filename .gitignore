@@ -65,3 +65,10 @@ __pycache__/
 
 # Cloudflare wrangler local state (dev sqlite, request metadata cache).
 .wrangler/
+
+# Google OAuth client secrets downloaded from Cloud Console
+client_secret_*.json
+
+# Supabase CLI link state and local coverage data.
+/supabase/.temp/
+.coverage
