@@ -115,6 +115,27 @@ def _meetings(times: str, rooms: str) -> list[dict]:
     return out
 
 
+def weekly_hours(content: bytes) -> dict[tuple[str, str], float]:
+    """(sbjt_cd, lt_no) -> weekly hours (강의 + 실습 columns)."""
+    sh = xlrd.open_workbook(file_contents=content).sheet_by_index(0)
+    hdr = {str(sh.cell_value(HEADER_ROW, c)).strip(): c for c in range(sh.ncols)}
+
+    def num(r, name):
+        c = hdr.get(name)
+        try:
+            return float(str(sh.cell_value(r, c)).strip()) if c is not None else 0.0
+        except ValueError:
+            return 0.0
+
+    out = {}
+    for r in range(HEADER_ROW + 1, sh.nrows):
+        sbjt = str(sh.cell_value(r, hdr["교과목번호"])).strip()
+        if sbjt:
+            lt = str(sh.cell_value(r, hdr["강좌번호"])).strip() or "001"
+            out[(sbjt, lt)] = num(r, "강의") + num(r, "실습")
+    return out
+
+
 def parse_excel(content: bytes, year: str, term: str) -> list[dict]:
     """Parse the .xls into class records with exact slots (day/start/end)."""
     shtm, deta = term[:10], term[10:]

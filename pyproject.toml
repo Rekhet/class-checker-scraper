@@ -39,7 +39,7 @@ build-backend = "setuptools.build_meta"
 # (import db, import crawl, ...). Map that directory so the project stays
 # importable when installed in editable mode for development.
 [tool.setuptools]
-py-modules = ["changelog", "cloud_collect", "crawl", "db", "excel", "export", "export_json", "flush", "migrate_to_turso", "parse", "process_lock", "pull_counts", "server", "session", "slots", "sync_counts", "windows"]
+py-modules = ["changelog", "cloud_collect", "crawl", "db", "excel", "export", "export_json", "flush", "migrate_to_turso", "parse", "process_lock", "pull_counts", "server", "session", "slots", "sync_counts", "time_cells", "windows"]
 
 [tool.setuptools.package-dir]
 "" = "scraper"

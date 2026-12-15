@@ -36,12 +36,13 @@ import zlib
 from datetime import datetime, timedelta, timezone
 
 try:
-    from . import changelog, crawl, db, excel
+    from . import changelog, crawl, db, excel, time_cells
 except ImportError:  # pragma: no cover - direct script execution
     import changelog  # type: ignore[no-redef]
     import crawl  # type: ignore[no-redef]
     import db  # type: ignore[no-redef]
     import excel  # type: ignore[no-redef]
+    import time_cells  # type: ignore[no-redef]
 
 TERM_CODES = db.TERM_CODES
 # Same bar as reseed_roster: a much smaller term is a broken read, not a
@@ -233,6 +234,11 @@ _remote = db.connect_remote
 def _collect_one(client, year: str, term: str, label: str) -> dict:
     content = excel.fetch_excel(client, year, term)
     recs = excel.parse_excel(content, year, term) if content else []
+    if any(not r["slots"] for r in recs):
+        # The Excel lags the timetable; the 수업교시 filter already knows it.
+        found = time_cells.sweep(client, year, term)
+        filled = time_cells.fill_missing(recs, found, excel.weekly_hours(content))
+        print(f"{label}: times from 수업교시 filter for {filled} classes", flush=True)
     methods = crawl.grading_methods(client, year, term, label=label)
     switchable = crawl.grading_switchable(client, year, term, label=label)
     return build_snapshot(year, term, label, recs, methods, switchable)
