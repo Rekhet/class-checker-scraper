@@ -115,6 +115,7 @@ class SnuClient:
         self.ua = ""
         self._lock = threading.Lock()
         self._gen = 0
+        self._common_codes: dict[str, dict] = {}   # year -> cc100ajax reply
         self.refresh()
 
     def refresh(self) -> None:
@@ -140,19 +141,25 @@ class SnuClient:
         r.raise_for_status()
         return r
 
+    def common_codes(self, year: str) -> dict:
+        """cc100ajax for a year (terms, MRKS_GV_MTHD, ...), fetched once per
+        client. It needs a seed term code (srchOpenShtm) or answers empty."""
+        cache = self._common_codes
+        if year not in cache:
+            r = self._post(AJAX_URL, {"srchOpenSchyy": year,
+                                      "srchOpenShtm": SEED_SHTM, "workType": "S"})
+            try:
+                cache[year] = r.json()
+            except ValueError:
+                raise RuntimeError(
+                    f"cc100ajax returned non-JSON for year {year} "
+                    f"(status {r.status_code}, {len(r.text)} bytes); session may be invalid")
+        return cache[year]
+
     def fetch_terms(self, year: str) -> list[dict]:
-        """Available terms for a year: [{term, year, label}]. cc100ajax needs a
-        seed term code (srchOpenShtm) or it answers with an empty body."""
-        r = self._post(AJAX_URL, {"srchOpenSchyy": year,
-                                  "srchOpenShtm": SEED_SHTM, "workType": "S"})
-        try:
-            shtm = r.json().get("SHTM", [])
-        except ValueError:
-            raise RuntimeError(
-                f"cc100ajax returned non-JSON for year {year} "
-                f"(status {r.status_code}, {len(r.text)} bytes); session may be invalid")
+        """Available terms for a year: [{term, year, label}]."""
         return [{"term": t["cmmnCd"], "year": year, "label": f"{year} {t['korNm']}"}
-                for t in shtm]
+                for t in self.common_codes(year).get("SHTM", [])]
 
     def search_page(self, year: str, term: str, *, page: int = 1,
                     page_size: int = 9999, extra: dict | None = None) -> str:
@@ -278,14 +285,13 @@ GRADING_SWITCH_PARAM = {"srchMrksApprMthdChgPosbYn": "Y"}
 def _check_grading_codes(client: SnuClient, year: str) -> None:
     """Warn if the site's live MRKS_GV_MTHD list drifts from GRADING_CODES — a
     method added server-side would otherwise just leave its classes untagged
-    (NULL) with no explanation. Best-effort, one cc100ajax call per client."""
+    (NULL) with no explanation. Best-effort; reuses the client's cc100ajax reply."""
     if getattr(client, "_grading_codes_checked", False):
         return
     client._grading_codes_checked = True
     try:
-        r = client._post(AJAX_URL, {"srchOpenSchyy": year,
-                                    "srchOpenShtm": SEED_SHTM, "workType": "S"})
-        live = {(v["fldCd"], v["fldNm"]) for v in r.json().get("STRINGCOMMONCODE", [])
+        live = {(v["fldCd"], v["fldNm"])
+                for v in client.common_codes(year).get("STRINGCOMMONCODE", [])
                 if v.get("cdNm") == "MRKS_GV_MTHD"}
         if live != set(GRADING_CODES):
             log.warning("MRKS_GV_MTHD drift: site=%s crawler=%s — update GRADING_CODES",
@@ -364,7 +370,7 @@ def refresh_grading(conn, client: SnuClient, year: str, term: str, *,
 
 
 def crawl_term(conn, client: SnuClient, year: str, term: str, *,
-               label: str = "", live_counts: bool = True,
+               label: str = "",
                collect_cart: bool = False, collect_enrollment: bool = True,
                collect_grading: bool = True,
                search_timing: bool = True,
@@ -422,7 +428,7 @@ def crawl_term(conn, client: SnuClient, year: str, term: str, *,
         conn.commit()
 
     counts = {"fetched": 0, "updated": 0}
-    if live_counts and (collect_cart or collect_enrollment):
+    if collect_cart or collect_enrollment:
         try:
             counts = refresh_counts(conn, client, year, term,
                                     label=label, progress=progress,
@@ -474,7 +480,7 @@ def _plan_terms(client: SnuClient, years: list[str],
 
 def refresh_all(conn, years: list[str], terms: list[str] | None = None, *,
                 mint: Callable[[], dict] = snu_session.mint_session,
-                live_counts: bool = True, search_timing: bool = True,
+                search_timing: bool = True,
                 force: bool = False, progress: ProgressFn | None = None,
                 collect_cart: bool = False, collect_enrollment: bool = True,
                 collect_grading: bool = True,
@@ -486,9 +492,6 @@ def refresh_all(conn, years: list[str], terms: list[str] | None = None, *,
     and the run fails. An empty or truncated Excel reply would otherwise
     replace a good term with nothing (fetch_excel returns b"" for a reply that
     looks like an empty term)."""
-    if not live_counts:
-        collect_cart = False
-        collect_enrollment = False
     client = SnuClient(mint=mint)
     plan = _plan_terms(client, years, terms)
 
@@ -511,7 +514,7 @@ def refresh_all(conn, years: list[str], terms: list[str] | None = None, *,
             if progress:
                 progress({"phase": "term-start", "term": p["term"], "label": p["label"]})
             stats = crawl_term(conn, client, p["year"], p["term"],
-                               label=p["label"], live_counts=live_counts,
+                               label=p["label"],
                                collect_cart=collect_cart,
                                collect_enrollment=collect_enrollment,
                                collect_grading=collect_grading,
@@ -719,7 +722,6 @@ def main(argv: list[str] | None = None) -> int:
                     conn,
                     years,
                     terms=terms,
-                    live_counts=bool(live),
                     collect_cart="cart" in live,
                     collect_enrollment="enrollment" in live,
                     collect_grading="grading" in selected,

@@ -103,7 +103,7 @@ class CrawlTermTimingTests(unittest.TestCase):
              patch.object(crawl.excel, "weekly_hours", return_value={("A0", "001"): 4.0}), \
              patch.object(crawl.time_cells, "sweep", return_value=found) as sweep:
             out = crawl.crawl_term(conn, object(), "2027", "U000200001U000300001",
-                                   live_counts=False, collect_grading=False,
+                                   collect_enrollment=False, collect_grading=False,
                                    content=b"xls")
         sweep.assert_called_once()
         self.assertEqual(out["recovered"], 1)

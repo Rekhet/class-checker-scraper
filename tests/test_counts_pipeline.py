@@ -265,7 +265,7 @@ class CountsPipelineTests(unittest.TestCase):
                         conn,
                         ["2026"],
                         terms=["fall"],
-                        live_counts=False,
+                        collect_enrollment=False,
                         collect_grading=False,
                         search_timing=False,
                     )
@@ -290,7 +290,7 @@ class CountsPipelineTests(unittest.TestCase):
              patch.object(crawl.excel, "parse_excel", return_value=recs), \
              patch.object(crawl, "crawl_term", side_effect=rebuild), \
              patch.object(crawl.changelog, "write_run_log", return_value=None):
-            crawl.refresh_all(conn, ["2026"], terms=["fall"], live_counts=False,
+            crawl.refresh_all(conn, ["2026"], terms=["fall"], collect_enrollment=False,
                               collect_grading=False, search_timing=False,
                               min_keep=0.9)
         return fetch, seen
