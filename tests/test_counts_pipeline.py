@@ -186,7 +186,7 @@ class CountsPipelineTests(unittest.TestCase):
                         "lt_no": "001", "subh_cd": "000", "applied": 99,
                         "quota": 99, "enrolled": 99, "cart": 21,
                     },
-                    cart_only=True,
+                    collect_cart=True, collect_enrollment=False,
                 )
 
                 row = conn.execute(
@@ -360,17 +360,21 @@ class CountsPipelineTests(unittest.TestCase):
         self.assertTrue(options["collect_enrolled"])
         self.assertTrue(options["collect_applied"])
 
-    def test_cart_only_and_windowed_flags_are_counts_only_modes(self) -> None:
+    def test_counts_only_and_windowed_flags_select_live_metrics(self) -> None:
         args = crawl.parse_args([
             "--years", "2026",
             "--terms", "fall",
             "--counts-only",
-            "--cart-only",
             "--windowed",
         ])
-        self.assertTrue(args.counts_only)
-        self.assertTrue(args.cart_only)
         self.assertTrue(args.windowed)
+        self.assertEqual(args.collections, crawl.LIVE_COMPONENTS)
+
+    def test_retired_mode_flags_are_rejected(self) -> None:
+        for flag in ("--cart-only", "--grading-only", "--no-counts"):
+            with self.subTest(flag=flag), self.assertRaises(SystemExit), \
+                    patch("sys.stderr"):
+                crawl.parse_args(["--years", "2026", flag])
 
     def test_windowed_collection_accepts_explicit_cart_component(self) -> None:
         args = crawl.parse_args([
@@ -389,7 +393,7 @@ class CountsPipelineTests(unittest.TestCase):
             clear=False,
         ), patch.object(crawl, "SnuClient") as client:
             result = crawl.refresh_counts_all(
-                None, ["2026"], terms=["fall"], cart_only=True, windowed=True
+                None, ["2026"], terms=["fall"], collect_enrollment=False, windowed=True
             )
         self.assertEqual(result["skipped"], "outside collection window")
         client.assert_not_called()

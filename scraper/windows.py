@@ -57,17 +57,6 @@ def today_iso(now: datetime | None = None) -> str:
     return now_local(now).date().isoformat()
 
 
-def in_window(start: str | None, end: str | None, today: str) -> bool:
-    """True if `today` is within [start, end]; a blank bound means 'always'."""
-    s = (start or "").strip()
-    e = (end or "").strip()
-    if s and today < s:
-        return False
-    if e and today > e:
-        return False
-    return True
-
-
 def in_windows(spec: str | None, today: str) -> bool:
     """True if `today` falls in ANY window of the list. Lets one metric be
     sampled across several disjoint periods — 예비/본 수강신청, 개강전·개강후
@@ -128,11 +117,7 @@ def enrollment_pass_due(now: datetime | None = None) -> bool:
     """
     today = today_iso(now)
     spec = (os.environ.get(ENROLL_ENV) or "").strip()
-    if spec:
-        enrolled = in_windows(spec, today)
-    else:   # the crawler's legacy single-window fallback
-        enrolled = in_window(os.environ.get("ENROLL_START"),
-                             os.environ.get("ENROLL_END"), today)
+    enrolled = in_windows(spec, today) if spec else True   # unset list: always
     if enrolled:
         return True
     slow = (os.environ.get(ENROLL_SLOW_ENV) or "").strip()

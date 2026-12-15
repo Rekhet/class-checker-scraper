@@ -46,15 +46,6 @@ def _today_iso(now: datetime | None = None) -> str:
     return windows.today_iso(now)
 
 
-def _in_window(start_env: str, end_env: str) -> bool:
-    """True if today is within [<start_env>, <end_env>] (YYYY-MM-DD env vars, each
-    optional). Gates which volatile metric is sampled into the 인원 추이 history:
-    장바구니 (CART_START/CART_END) and 수강 인원 (ENROLL_START/ENROLL_END). Unset
-    bounds mean 'always', so the default behaviour is unchanged."""
-    return windows.in_window(os.environ.get(start_env),
-                             os.environ.get(end_env), _today_iso())
-
-
 def _in_windows(spec: str) -> bool:
     """True if today falls in ANY window of the comma-separated list."""
     return windows.in_windows(spec, _today_iso())
@@ -89,12 +80,13 @@ def _slow_slot_minutes() -> int:
 
 
 def _sample_windows() -> dict:
-    # Prefer the multi-window lists (CART_WINDOWS / ENROLL_WINDOWS); fall back to the
-    # legacy single CART_START/END + ENROLL_START/END window when a list is unset.
+    # CART_WINDOWS / ENROLL_WINDOWS gate which metric is sampled into the 인원 추이
+    # history. An unset list means 'always', so a run without collect.env still
+    # records what it fetched.
     cart = (os.environ.get("CART_WINDOWS") or "").strip()
     enr = (os.environ.get("ENROLL_WINDOWS") or "").strip()
-    enrolled = _in_windows(enr) if enr else _in_window("ENROLL_START", "ENROLL_END")
-    return {"collect_cart": _in_windows(cart) if cart else _in_window("CART_START", "CART_END"),
+    enrolled = _in_windows(enr) if enr else True
+    return {"collect_cart": _in_windows(cart) if cart else True,
             "collect_enrolled": enrolled or _slow_enroll_open()}
 
 
@@ -301,18 +293,9 @@ def fetch_live_classes(client: SnuClient, year: str, term: str, *,
 
 def refresh_counts(conn, client: SnuClient, year: str, term: str, *,
                    label: str = "", progress: ProgressFn | None = None,
-                   collect_cart: bool = True, collect_enrollment: bool = True,
-                   cart_only: bool | None = None) -> dict:
-    """Paginate one search response and update the selected live metrics.
-
-    ``cart_only`` remains as a compatibility alias for callers using the old
-    internal API. New callers should select ``collect_cart`` and
-    ``collect_enrollment`` explicitly; both are applied in this one search
-    pass when selected.
-    """
-    if cart_only is not None:
-        collect_cart = True
-        collect_enrollment = not cart_only
+                   collect_cart: bool = True, collect_enrollment: bool = True) -> dict:
+    """Paginate one search response and update the selected live metrics
+    (``collect_cart`` / ``collect_enrollment``, applied in this one pass)."""
     if not collect_cart and not collect_enrollment:
         return {"term": term, "fetched": 0, "updated": 0,
                 "skipped": "no live metrics selected"}
@@ -666,7 +649,6 @@ def refresh_counts_all(conn, years: list[str], terms: list[str] | None = None, *
                        mint: Callable[[], dict] = snu_session.mint_session,
                        force: bool = False, progress: ProgressFn | None = None,
                        collect_cart: bool = True, collect_enrollment: bool = True,
-                       cart_only: bool | None = None,
                        windowed: bool = False,
                        strict_sampling: bool = False) -> dict:
     """Live-metric pass for the fast timer: no Excel download, just re-poll the
@@ -679,9 +661,6 @@ def refresh_counts_all(conn, years: list[str], terms: list[str] | None = None, *
     cloud collector sets it: there the sample IS the product, and a pass that
     recorded nothing must fail the run rather than push a half-written pass.
     """
-    if cart_only is not None:
-        collect_cart = True
-        collect_enrollment = not cart_only
     if not collect_cart and not collect_enrollment:
         return {"updated": 0, "samples": 0, "terms": [],
                 "skipped": "no live metrics selected"}
@@ -756,15 +735,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--counts-only", action="store_true",
                     help="skip Excel, only refresh live enrollment counts")
-    ap.add_argument("--cart-only", action="store_true",
-                    help="counts-only mode: update and sample 장바구니 only")
     ap.add_argument("--windowed", action="store_true",
                     help="counts-only mode: skip when the configured metric window is inactive")
-    ap.add_argument("--grading-only", action="store_true",
-                    help="only (re)tag 평가방식/전환가능여부 for terms already in the DB "
-                         "(backfill; touches nothing else)")
-    ap.add_argument("--no-counts", action="store_true",
-                    help="Excel only, skip the live count overlay")
     ap.add_argument("--no-search-timing", action="store_true",
                     help="skip recovering timing from search results when Excel lags")
     ap.add_argument("--force", action="store_true",
@@ -782,33 +754,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def parse_args(argv: list[str] | None = None):
     ap = build_arg_parser()
     args = ap.parse_args(argv)
-    legacy_mode = (args.counts_only or args.cart_only or args.grading_only
-                   or args.no_counts)
-    if args.collect is not None and legacy_mode:
-        ap.error("--collect cannot be combined with legacy mode flags")
+    if args.collect is not None and args.counts_only:
+        ap.error("--collect cannot be combined with --counts-only")
 
     if args.collect is not None:
         try:
             selected = parse_collection_spec(args.collect)
         except ValueError as exc:
             ap.error(str(exc))
-    elif args.grading_only:
-        selected = frozenset(("grading",))
     elif args.counts_only:
-        selected = frozenset(("cart",)) if args.cart_only else LIVE_COMPONENTS
+        selected = LIVE_COMPONENTS
     else:
         selected = DEFAULT_FULL_COMPONENTS
-        if args.no_counts:
-            selected = selected - LIVE_COMPONENTS
 
-    if args.cart_only and not args.counts_only:
-        ap.error("--cart-only requires --counts-only")
     if args.windowed and args.collect is None and not args.counts_only:
         ap.error("--windowed requires --counts-only")
     if args.windowed and not selected <= LIVE_COMPONENTS:
         ap.error("--windowed can only be used with enrollment/cart collection")
-    if args.cart_only and args.force:
-        ap.error("--cart-only cannot be combined with --force")
     if args.collect is not None and args.force and "cart" in selected:
         ap.error("--force cannot be combined with explicit cart collection")
     args.collections = frozenset(selected)

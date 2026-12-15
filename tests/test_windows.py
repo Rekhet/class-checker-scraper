@@ -156,9 +156,7 @@ class RunnerGateParityTests(unittest.TestCase):
         ({"ENROLL_SLOW_SLOT_MINUTES": "10"}, "2026-09-15", 14, 33),
         ({}, "2026-10-21", 9, 0),                        # after every window
         ({}, "2026-08-04", 9, 0),                        # cart-only day
-        ({"ENROLL_WINDOWS": ""}, "2026-09-15", 14, 33),  # legacy fallback
-        ({"ENROLL_WINDOWS": "", "ENROLL_START": "2026-09-20"},
-         "2026-09-15", 14, 33),
+        ({"ENROLL_WINDOWS": ""}, "2026-09-15", 14, 33),  # unset list: always
     ]
 
     def test_gate_matches_crawler(self) -> None:

@@ -120,7 +120,7 @@
      Excel <strong>once per filter value</strong> (3 + 1 downloads per term) and tags each class
      by set membership. The three 성적부여형태 codes partition the roster exactly, so coverage
      is 100%. Runs at the end of every <code>crawl_term()</code> (the rebuild wipes the tags with
-     the rows) and stand-alone via <code>crawl.py --grading-only</code> for backfilling past
+     the rows) and stand-alone via <code>crawl.py --collect grading</code> for backfilling past
      semesters. The HTML search can't do this sweep — it is hard-capped at 10 rows per page.</p>
 
   <h2 id="trend-windows">인원 추이 collection windows</h2>
@@ -193,9 +193,8 @@ ENROLL_SLOW_SLOT_MINUTES=60</code></pre>
        the live 2026-08-07, 08-10, and 08-11 runs to 08:30–16:30. The bounded
        enrollment timer samples every five minutes from 08:30 through 09:00,
        then every ten minutes through 16:30. If a
-       <code>_WINDOWS</code> var is unset the crawler
-       falls back to the legacy single <code>CART_START/END</code> +
-       <code>ENROLL_START/END</code> window (behaviour unchanged). The window
+       <code>_WINDOWS</code> var is unset, that metric is sampled on every
+       pass. The window
        arithmetic itself lives in <code>scraper/windows.py</code>, free of the
        crawler's Playwright import, so the publisher can ask the same question:
        <code>python -m scraper.sync_counts</code> warns (never fails) when a
@@ -257,9 +256,7 @@ ENROLL_SLOW_SLOT_MINUTES=60</code></pre>
     <tr><td><code>--terms</code></td><td>Comma-separated cmmnCd subset; blank = all terms of the year.</td></tr>
     <tr><td><code>--collect</code></td><td>Comma-separated <code>catalog</code>, <code>enrollment</code>, <code>cart</code>, and <code>grading</code> components; <code>all</code> selects every component. Repeatable.</td></tr>
     <tr><td><code>--counts-only</code></td><td>Legacy alias for <code>--collect cart,enrollment</code>.</td></tr>
-    <tr><td><code>--cart-only</code></td><td>Legacy alias for <code>--collect cart</code> with <code>--counts-only</code>.</td></tr>
     <tr><td><code>--windowed</code></td><td>Skip before any network work when the selected live metric windows are inactive.</td></tr>
-    <tr><td><code>--no-counts</code></td><td>Excel (+ timing recovery) only; skip the count overlay.</td></tr>
     <tr><td><code>--no-search-timing</code></td><td>Skip the cell sweep even when the Excel timing is missing.</td></tr>
     <tr><td><code>--min-keep RATIO</code></td><td>Catalog rebuild guard: download every Excel first and refuse, wiping nothing, one with fewer than <code>RATIO</code> × the classes stored for its term (the upcoming-term runner applies the same 90% bar to its snapshots).</td></tr>
     <tr><td><code>--workers</code></td><td>Concurrent cell fetchers for the timing sweep (default <code>6</code>).</td></tr>

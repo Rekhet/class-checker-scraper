@@ -51,9 +51,7 @@ Usage: $0 [options] <semester...>
                          or env YEAR=; e.g. --year 2025 --year 2026
                          or --year 2025,2026)
     --counts-only        fast pass: live enrolment counts only, no Excel
-    --cart-only          counts-only pass: update/sample 장바구니 only
     --windowed           counts-only pass: skip outside collect.env windows
-    --no-counts          Excel + timing only, skip the count overlay
     --no-search-timing   skip search-result timing recovery for lagging terms
     --force              forced past-term update: ignore collect.env windows,
                          sample 수강 인원 only (no 장바구니)
@@ -78,7 +76,7 @@ while [ $# -gt 0 ]; do
     --collect)           EXTRA+=("$1" "$2"); collection_selected=1; shift 2;;
     --min-keep)          EXTRA+=("$1" "$2"); shift 2;;
     --year)            IFS=', ' read -r -a _y <<< "$2"; years+=("${_y[@]}"); shift 2;;
-    --counts-only|--cart-only|--windowed|--no-counts)
+    --counts-only|--windowed)
                        EXTRA+=("$1"); legacy_collection_mode=1; shift;;
     --no-search-timing|--force)
                        EXTRA+=("$1"); shift;;
