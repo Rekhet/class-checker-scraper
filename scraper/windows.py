@@ -82,14 +82,13 @@ def hour_slot_open(now: datetime | None = None, minutes: int = 10) -> bool:
 
     collect.env sets ENROLL_SLOW_SLOT_MINUTES to 60, so in practice the gate is
     open all hour and 수강취소 is sampled at the full 10-minute cadence; see
-    crawl._slow_enroll_open() for why thinning is not worth its cost under
-    delta storage. The mechanism is kept for a period that does need it.
+    sample_windows() for why thinning is not worth its cost under delta
+    storage. The mechanism is kept for a period that does need it.
     """
     return now_local(now).minute < minutes
 
 
-# Window lists the publisher consults to decide whether counts should be moving
-# right now. The crawler keeps its own legacy single-window fallbacks.
+# Window lists: which metric is collected on which days (collect.env).
 CART_ENV = "CART_WINDOWS"
 ENROLL_ENV = "ENROLL_WINDOWS"
 ENROLL_SLOW_ENV = "ENROLL_SLOW_WINDOWS"
@@ -97,7 +96,7 @@ ENROLL_SLOW_ENV = "ENROLL_SLOW_WINDOWS"
 
 def slow_slot_minutes() -> int:
     """ENROLL_SLOW_SLOT_MINUTES clamped to 1..60; unset or invalid means 60,
-    the gate open all hour (see crawl._slow_enroll_open)."""
+    the gate open all hour (see sample_windows)."""
     raw = (os.environ.get("ENROLL_SLOW_SLOT_MINUTES") or "").strip()
     try:
         value = int(raw) if raw else 60
@@ -106,23 +105,39 @@ def slow_slot_minutes() -> int:
     return max(1, min(60, value))
 
 
-def enrollment_pass_due(now: datetime | None = None) -> bool:
-    """Would a windowed enrollment-only pass collect right now?
+def sample_windows(now: datetime | None = None) -> dict:
+    """Which metrics a pass records now: {"collect_cart", "collect_enrolled"}.
 
-    The same decision crawl._window_active(collect_cart=False) makes, without
-    importing the crawler: the GitHub runner asks this BEFORE installing
-    dependencies and a browser, so the off-season runs that make up most of
-    the year cost a checkout and nothing else. tests/test_windows.py keeps the
-    two answers identical.
+    CART_WINDOWS / ENROLL_WINDOWS gate each metric; an unset list means
+    'always', so a run without collect.env still records what it fetched.
+    Inside an ENROLL_SLOW_WINDOWS period (수강취소, weeks long) 수강 인원 is also
+    recorded, on the ENROLL_SLOW_SLOT_MINUTES slot of each hour.
+
+    That slot defaults to 60 (the whole hour). The old default of 10 was
+    arithmetic from the days when every pass stored every class. Under delta
+    storage a row costs one CHANGE, not one pass: six passes an hour write
+    ~1.2x the rows of one, and ~90% of a day's volume is the daily keyframe.
+    Measured over 2026-09-08~09, thinning saved ~4% of the writes for 6x
+    coarser timing. Narrow the slot only for a period that genuinely needs it.
     """
     today = today_iso(now)
-    spec = (os.environ.get(ENROLL_ENV) or "").strip()
-    enrolled = in_windows(spec, today) if spec else True   # unset list: always
-    if enrolled:
-        return True
+
+    def gate(env: str) -> bool:
+        spec = (os.environ.get(env) or "").strip()
+        return in_windows(spec, today) if spec else True
+
     slow = (os.environ.get(ENROLL_SLOW_ENV) or "").strip()
-    return bool(slow) and in_windows(slow, today) and hour_slot_open(
+    slow_open = bool(slow) and in_windows(slow, today) and hour_slot_open(
         now, slow_slot_minutes())
+    return {"collect_cart": gate(CART_ENV),
+            "collect_enrolled": gate(ENROLL_ENV) or slow_open}
+
+
+def enrollment_pass_due(now: datetime | None = None) -> bool:
+    """Would a windowed enrollment-only pass collect right now? The GitHub
+    runner asks this BEFORE installing dependencies and a browser, so the
+    off-season runs that make up most of the year cost a checkout only."""
+    return sample_windows(now)["collect_enrolled"]
 
 
 def collection_active(today: str | None = None) -> dict:

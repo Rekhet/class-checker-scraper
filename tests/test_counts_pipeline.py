@@ -45,7 +45,7 @@ class CountsPipelineTests(unittest.TestCase):
     def test_collection_window_uses_explicit_timezone(self) -> None:
         instant = datetime(2026, 8, 4, 15, 30, tzinfo=timezone.utc)
         with patch.dict(os.environ, {"COLLECTION_TIMEZONE": "Asia/Seoul"}, clear=False):
-            self.assertEqual(crawl._today_iso(instant), "2026-08-05")
+            self.assertEqual(crawl.windows.today_iso(instant), "2026-08-05")
 
     def test_refresh_counts_reaches_reported_total_past_page_200(self) -> None:
         total = 202
@@ -349,7 +349,7 @@ class CountsPipelineTests(unittest.TestCase):
             os.environ,
             {"CART_WINDOWS": "2026-08-04", "ENROLL_WINDOWS": "2026-08-04"},
             clear=False,
-        ), patch.object(crawl, "_today_iso", return_value="2026-08-04"):
+        ), patch.object(crawl.windows, "today_iso", return_value="2026-08-04"):
             options = crawl._sample_options(
                 collect_cart=False,
                 collect_enrollment=True,
@@ -470,7 +470,7 @@ class SlowSlotDefaultTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if k != "ENROLL_SLOW_SLOT_MINUTES"}
         with patch.dict(os.environ, env, clear=True):
-            self.assertEqual(crawl._slow_slot_minutes(), 60)
+            self.assertEqual(crawl.windows.slow_slot_minutes(), 60)
 
 
 if __name__ == "__main__":

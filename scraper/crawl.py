@@ -22,11 +22,9 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 import threading
 from collections.abc import Callable
-from datetime import datetime
 
 import requests
 
@@ -42,55 +40,6 @@ import windows
 log = logging.getLogger("class-checker")
 
 
-def _today_iso(now: datetime | None = None) -> str:
-    """Today's date in the configured collection timezone (see `windows`)."""
-    return windows.today_iso(now)
-
-
-def _in_windows(spec: str) -> bool:
-    """True if today falls in ANY window of the comma-separated list."""
-    return windows.in_windows(spec, _today_iso())
-
-
-def _slow_enroll_open(now: datetime | None = None) -> bool:
-    """True inside an ENROLL_SLOW_WINDOWS period, on its sampling slot.
-
-    수강취소 runs for weeks (2026-2: 09-08 ~ 10-20) and must keep being
-    collected. The slot can thin that cadence, but ENROLL_SLOW_SLOT_MINUTES
-    defaults to 60 — the gate stays open for the whole hour, so the period is
-    sampled at the ordinary 10-minute cadence like every other window.
-
-    The old default of 10 (one sample an hour) was arithmetic from the days
-    when every pass stored every class. Under delta storage a row costs one
-    CHANGE, not one pass: six passes an hour write ~1.2x the rows of one (a
-    class rarely moves twice in an hour), and ~90% of a day's volume is the
-    cadence-independent daily keyframe. Measured over 2026-09-08~09 that made
-    thinning worth ~4% of the writes in exchange for 6x coarser timing — which
-    is the whole point of the trend. Narrow the slot only for a period that
-    genuinely needs thinning."""
-    spec = (os.environ.get("ENROLL_SLOW_WINDOWS") or "").strip()
-    if not spec or not _in_windows(spec):
-        return False
-    return windows.hour_slot_open(now, _slow_slot_minutes())
-
-
-def _slow_slot_minutes() -> int:
-    # Default 60 (gate open all hour), matching collect.env and the docstring
-    # above: a dropped variable must not silently thin collection to hourly.
-    return windows.slow_slot_minutes()
-
-
-def _sample_windows() -> dict:
-    # CART_WINDOWS / ENROLL_WINDOWS gate which metric is sampled into the 인원 추이
-    # history. An unset list means 'always', so a run without collect.env still
-    # records what it fetched.
-    cart = (os.environ.get("CART_WINDOWS") or "").strip()
-    enr = (os.environ.get("ENROLL_WINDOWS") or "").strip()
-    enrolled = _in_windows(enr) if enr else True
-    return {"collect_cart": _in_windows(cart) if cart else True,
-            "collect_enrolled": enrolled or _slow_enroll_open()}
-
-
 def _forced_windows() -> dict:
     """Forced update of a past semester: ignore the period windows (we're after the
     period, so don't annotate by it) and capture 수강 인원 only — never 장바구니
@@ -101,7 +50,7 @@ def _forced_windows() -> dict:
 def _sample_options(*, collect_cart: bool, collect_enrollment: bool,
                     force: bool) -> dict:
     """Return sampling switches after applying the selected collectors."""
-    options = _forced_windows() if force else _sample_windows()
+    options = _forced_windows() if force else windows.sample_windows()
     options["collect_cart"] = bool(options["collect_cart"] and collect_cart)
     options["collect_enrolled"] = bool(
         options["collect_enrolled"] and collect_enrollment
@@ -114,9 +63,9 @@ def _sample_options(*, collect_cart: bool, collect_enrollment: bool,
 
 def _window_active(*, collect_cart: bool = True,
                    collect_enrollment: bool = True) -> bool:
-    windows = _sample_windows()
-    return ((collect_cart and windows["collect_cart"])
-            or (collect_enrollment and windows["collect_enrolled"]))
+    gates = windows.sample_windows()
+    return ((collect_cart and gates["collect_cart"])
+            or (collect_enrollment and gates["collect_enrolled"]))
 
 AJAX_URL = f"{snu_session.BASE}/sugang/cc/cc100ajax.action"
 SEARCH_URL = snu_session.SEARCH_URL

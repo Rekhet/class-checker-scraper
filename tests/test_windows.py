@@ -56,30 +56,31 @@ class SlowWindowSamplingTests(unittest.TestCase):
         # keeps the gate open all hour — see SlowSlotDefaultTests
         env = dict(self.ENV, ENROLL_SLOW_SLOT_MINUTES="10")
         with patch.dict(os.environ, env, clear=False), \
-             patch.object(crawl, "_today_iso", return_value="2026-09-15"):
-            self.assertTrue(crawl._slow_enroll_open(_seoul(14, 3)))
-            self.assertFalse(crawl._slow_enroll_open(_seoul(14, 33)))
+             patch.object(crawl.windows, "today_iso", return_value="2026-09-15"):
+            gate = crawl.windows.sample_windows
+            self.assertTrue(gate(_seoul(14, 3))["collect_enrolled"])
+            self.assertFalse(gate(_seoul(14, 33))["collect_enrolled"])
 
     def test_slow_window_feeds_the_enrollment_switch(self) -> None:
         with patch.dict(os.environ, self.ENV, clear=False), \
-             patch.object(crawl, "_today_iso", return_value="2026-09-15"), \
+             patch.object(crawl.windows, "today_iso", return_value="2026-09-15"), \
              patch.object(crawl.windows, "hour_slot_open", return_value=True):
-            self.assertTrue(crawl._sample_windows()["collect_enrolled"])
+            self.assertTrue(crawl.windows.sample_windows()["collect_enrolled"])
         with patch.dict(os.environ, self.ENV, clear=False), \
-             patch.object(crawl, "_today_iso", return_value="2026-09-15"), \
+             patch.object(crawl.windows, "today_iso", return_value="2026-09-15"), \
              patch.object(crawl.windows, "hour_slot_open", return_value=False):
-            self.assertFalse(crawl._sample_windows()["collect_enrolled"])
+            self.assertFalse(crawl.windows.sample_windows()["collect_enrolled"])
 
     def test_fast_window_day_ignores_the_hourly_slot(self) -> None:
         with patch.dict(os.environ, self.ENV, clear=False), \
-             patch.object(crawl, "_today_iso", return_value="2026-09-08"), \
+             patch.object(crawl.windows, "today_iso", return_value="2026-09-08"), \
              patch.object(crawl.windows, "hour_slot_open", return_value=False):
-            self.assertTrue(crawl._sample_windows()["collect_enrolled"])
+            self.assertTrue(crawl.windows.sample_windows()["collect_enrolled"])
 
     def test_outside_every_window_nothing_is_collected(self) -> None:
         with patch.dict(os.environ, self.ENV, clear=False), \
-             patch.object(crawl, "_today_iso", return_value="2026-10-21"):
-            options = crawl._sample_windows()
+             patch.object(crawl.windows, "today_iso", return_value="2026-10-21"):
+            options = crawl.windows.sample_windows()
         self.assertFalse(options["collect_enrolled"])
         self.assertFalse(options["collect_cart"])
 
@@ -170,7 +171,7 @@ class RunnerGateParityTests(unittest.TestCase):
                                tzinfo=ZoneInfo("Asia/Seoul"))
             with self.subTest(overrides=overrides, day=day, minute=minute), \
                  patch.dict(os.environ, env, clear=False), \
-                 patch.object(crawl, "_today_iso", return_value=day), \
+                 patch.object(crawl.windows, "today_iso", return_value=day), \
                  patch.object(crawl.windows, "now_local",
                               side_effect=lambda now=None, _i=instant: _i):
                 crawler = crawl._window_active(collect_cart=False,
