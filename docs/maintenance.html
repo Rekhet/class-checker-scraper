@@ -248,8 +248,9 @@ TMPDIR="$TEST_TMPDIR" python3 -m unittest \
   <h2 id="fall">Fall timing recovery</h2>
   <p>Before SNU publishes a term's timetable into the Excel, its 수업교시 column is
      empty. The crawl detects this (low Excel-timed ratio) and recovers
-     <strong>approximate</strong> timing from the live search cells (±30&nbsp;min on the
-     end). Nothing to do manually: once the Excel carries exact times, the next full
+     timing from the 수업교시 search filter (<code>scraper/time_cells.py</code>): days and
+     starts are exact, the end comes from the cell count and weekly hours, rooms stay empty.
+     The upcoming-term runner (<code>collect-catalog</code>) does the same. Nothing to do manually: once the Excel carries exact times, the next full
      rebuild overrides the coarse blocks automatically. Track progress in the
      <strong>time-assigned %</strong> panel.</p>
 

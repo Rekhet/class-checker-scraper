@@ -52,7 +52,7 @@ Usage: $0 [options] <semester...>
                          or --year 2025,2026)
     --counts-only        fast pass: live enrolment counts only, no Excel
     --windowed           counts-only pass: skip outside collect.env windows
-    --no-search-timing   skip search-result timing recovery for lagging terms
+    --no-search-timing   skip 수업교시-filter timing recovery for lagging terms
     --force              forced past-term update: ignore collect.env windows,
                          sample 수강 인원 only (no 장바구니)
     --min-keep RATIO     download every Excel first; refuse (touching nothing)

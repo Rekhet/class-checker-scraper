@@ -15,8 +15,6 @@ from dataclasses import dataclass, asdict, field
 
 from bs4 import BeautifulSoup
 
-import slots
-
 try:
     import lxml  # noqa: F401
     _PARSER = "lxml"
@@ -45,7 +43,6 @@ class ClassRecord:
     # freed by drops; claimable only in the announced time slots), 0 = badge
     # absent, None = the page carried no state block (old fixtures/HTML).
     cancel_vacancy: int | None = None
-    time_blocks: list[dict] = field(default_factory=list)  # exact day/start/end
 
 
 def _hidden(form_scope, name: str) -> str:
@@ -114,7 +111,6 @@ def _parse_item(item, year, shtm, deta) -> ClassRecord:
     state = item.select_one("li.state")
     if state is not None:
         rec.cancel_vacancy = 1 if "취소여석" in state.get_text() else 0
-    rec.time_blocks = slots.parse_blocks(item.get_text(" "))
     return rec
 
 

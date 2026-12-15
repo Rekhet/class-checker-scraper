@@ -68,9 +68,9 @@
      class uses both at once and is stored as two rows; the UNIQUE key includes
      <code>room</code> for that reason. If the two columns ever disagree in length, a single
      distinct room still applies to every block, otherwise the room is <code>''</code>
-     (unknown), never guessed. Search-recovered timing has no room (<code>''</code>).
+     (unknown), never guessed. Timing recovered from the 수업교시 filter has no room (<code>''</code>).
      <code>classes.room</code> keeps the deduplicated list (<code>200-3220/200-1024</code>).</p>
-  <p>Search, export, and lookup return one slot per meeting time, so a two-room meeting is
+  <p>Search and lookup return one slot per meeting time, so a two-room meeting is
      still one time slot; its <code>room</code> joins both rooms with <code>/</code>
      (<code>slots[].room</code> in the exported JSON since 2026-10-09; <code>''</code> =
      unknown). The cloud roster reseed sends <code>DISTINCT</code> day/start/end rows without

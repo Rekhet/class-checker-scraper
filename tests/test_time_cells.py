@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -77,6 +78,40 @@ class FillMissingTests(unittest.TestCase):
 
         found = tc.sweep(None, "2027", "U000200001U000300001", fetch=fetch, parse=parse)
         self.assertEqual(found, {("F37.202", "001"): {(1, 960), (1, 1020)}})
+
+
+class CrawlTermTimingTests(unittest.TestCase):
+    def test_crawl_term_fills_timeless_classes_from_the_filter_sweep(self) -> None:
+        from unittest.mock import patch
+
+        import crawl
+        import db
+
+        recs = [{"year": "2027", "shtm_fg": "U000200001", "deta_shtm_fg": "U000300001",
+                 "sbjt_cd": f"A{i}", "lt_no": "001", "subh_cd": "000", "name": f"n{i}",
+                 "professor": "", "college": "", "department": "", "classification": [],
+                 "grade": "", "credits": 3, "quota": 10, "quota_returning": None,
+                 "applied": 0, "enrolled": None, "cart": 0, "room": "", "language": "",
+                 "status": "", "slots": []} for i in range(2)]
+        found = {("A0", "001"): cells_of(1, "16:00", "17:50") | cells_of(3, "16:00", "17:50")}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        conn = db.connect(Path(tmp.name) / "t.db")
+        self.addCleanup(conn.close)
+        db.init_schema(conn)
+        with patch.object(crawl.excel, "parse_excel", return_value=recs), \
+             patch.object(crawl.excel, "weekly_hours", return_value={("A0", "001"): 4.0}), \
+             patch.object(crawl.time_cells, "sweep", return_value=found) as sweep:
+            out = crawl.crawl_term(conn, object(), "2027", "U000200001U000300001",
+                                   live_counts=False, collect_grading=False,
+                                   content=b"xls")
+        sweep.assert_called_once()
+        self.assertEqual(out["recovered"], 1)
+        rows = conn.execute(
+            "SELECT c.sbjt_cd, s.day_index, s.start_time, s.end_time FROM class_slots s"
+            " JOIN classes c ON c.id = s.class_id ORDER BY 1, 2").fetchall()
+        self.assertEqual([tuple(r) for r in rows],
+                         [("A0", 1, "16:00", "17:50"), ("A0", 3, "16:00", "17:50")])
 
 
 if __name__ == "__main__":

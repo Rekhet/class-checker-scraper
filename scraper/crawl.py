@@ -36,6 +36,7 @@ import excel
 import parse
 import process_lock
 import session as snu_session
+import time_cells
 import windows
 
 log = logging.getLogger("class-checker")
@@ -428,36 +429,6 @@ def refresh_grading(conn, client: SnuClient, year: str, term: str, *,
             "switchable": len(switchable)}
 
 
-def _search_times(client: SnuClient, year: str, term: str, *,
-                  label: str = "", progress: ProgressFn | None = None) -> dict:
-    """Paginate the full-term search and map (sbjt_cd, lt_no) -> [meeting blocks].
-    Each result item carries its exact `요일(HH:MM~HH:MM)` schedule, so one paged
-    sweep recovers all missing timing — far cheaper than the old per-cell sweep."""
-    times: dict[tuple, list] = {}
-    fetched = 0
-    page = 1
-    while True:
-        res = parse.parse_response(client.search_page(year, term, page=page))
-        for c in res["classes"]:
-            blocks = c.get("time_blocks") or []
-            if not blocks:
-                continue
-            seen = times.setdefault((c["sbjt_cd"], c["lt_no"]), [])
-            for b in blocks:
-                if b not in seen:
-                    seen.append(b)
-        fetched += res["page_count"]
-        total = res["total"]
-        if progress:
-            progress({"phase": "search-timing", "term": term, "label": label,
-                      "slot_index": fetched, "slot_total": total or fetched,
-                      "slot_label": "검색 시간표 보강"})
-        if res["page_count"] == 0 or fetched >= total or page > 200:
-            break
-        page += 1
-    return times
-
-
 def crawl_term(conn, client: SnuClient, year: str, term: str, *,
                label: str = "", live_counts: bool = True,
                collect_cart: bool = False, collect_enrollment: bool = True,
@@ -466,9 +437,9 @@ def crawl_term(conn, client: SnuClient, year: str, term: str, *,
                progress: ProgressFn | None = None,
                content: bytes | None = None) -> dict:
     """Rebuild one term from its Excel (catalog + exact slots). Where the Excel has
-    no time (it lags), recover timing from the live search results. Then overlay
-    the selected live metrics. Excel timing always overrides the search-derived
-    timing. `content` is an Excel the caller already downloaded (and checked)."""
+    no time (it lags), recover timing from the 수업교시 search filter
+    (time_cells). Then overlay the selected live metrics. Excel timing always
+    wins. `content` is an Excel the caller already downloaded (and checked)."""
     db.upsert_term(conn, term, year, label or f"{year} {term}")
     if content is None:
         if progress:
@@ -496,16 +467,20 @@ def crawl_term(conn, client: SnuClient, year: str, term: str, *,
     conn.commit()
 
     # Excel timing lags: if it has times for too few classes (timetable not yet
-    # published, e.g. fall), recover the missing timing from the live search results.
+    # published), the 수업교시 search filter already knows them (see time_cells).
     recovered = 0
     timed_ratio = (classes - timeless) / classes if classes else 1.0
     if (search_timing and timeless and timed_ratio < SEARCH_TIMING_MAX_RATIO):
-        times = _search_times(client, year, term, label=label, progress=progress)
+        if progress:
+            progress({"phase": "time-cells", "term": term, "label": label,
+                      "slot_label": "수업교시 필터로 시간 보강"})
+        found = time_cells.sweep(client, year, term)
+        hours = excel.weekly_hours(content)
         for key, cid in timeless_map.items():
-            blocks = times.get(key)
-            if not blocks:
+            cells = found.get(key)
+            if not cells:
                 continue
-            for block in blocks:
+            for block in time_cells.slots_for(cells, hours.get(key, 0.0)):
                 if db.add_slot(conn, cid, block):
                     slot_rows += 1
             recovered += 1
@@ -738,7 +713,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--windowed", action="store_true",
                     help="counts-only mode: skip when the configured metric window is inactive")
     ap.add_argument("--no-search-timing", action="store_true",
-                    help="skip recovering timing from search results when Excel lags")
+                    help="skip recovering timing from the 수업교시 filter when Excel lags")
     ap.add_argument("--force", action="store_true",
                     help="forced past-term update: ignore collection windows, "
                          "sample 수강 인원 only (no 장바구니)")

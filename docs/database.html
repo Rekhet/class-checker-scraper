@@ -68,15 +68,15 @@
   </table></div>
 
   <h3 id="t-slots">class_slots</h3>
-  <p>One row per meeting block. <code>end_time</code> is exact from the Excel, or the
-     coalesced cell end (<code>last cell + 30 min</code>) for search-recovered timing.</p>
+  <p>One row per meeting block. <code>end_time</code> is exact from the Excel, or, for timing recovered from the 수업교시 filter,
+     derived from the cell count and the weekly 강의+실습 hours (<code>scraper/time_cells.py</code>).</p>
   <div class="table-wrap"><table>
     <tr><th>Column</th><th>Notes</th></tr>
     <tr><td><code>class_id</code></td><td>FK → <code>classes(id)</code>, cascade delete</td></tr>
     <tr><td><code>day_index</code></td><td>0 = Mon … 6 = Sun</td></tr>
     <tr><td><code>period</code></td><td>derived: start hour − 8 (08:00 → 0)</td></tr>
     <tr><td><code>start_time, end_time</code></td><td><code>"09:00"</code>, <code>"10:15"</code></td></tr>
-    <tr><td><code>room</code></td><td>this meeting's 동-호; <code>''</code> = unknown (search-recovered timing, misaligned Excel columns)</td></tr>
+    <tr><td><code>room</code></td><td>this meeting's 동-호; <code>''</code> = unknown (수업교시-filter timing, misaligned Excel columns)</td></tr>
     <tr><td colspan="2"><code>UNIQUE(class_id, day_index, start_time, end_time, room)</code> — a meeting held in two rooms at once is two rows</td></tr>
   </table></div>
   <p>Readers (<code>search</code>/export, <code>lookup</code>) return ONE slot per meeting
