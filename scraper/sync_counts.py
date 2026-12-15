@@ -23,10 +23,9 @@ import sys
 from datetime import datetime
 
 try:
-    from . import db, export_json, windows
+    from . import db, windows
 except ImportError:  # pragma: no cover - direct script execution
     import db  # type: ignore[no-redef]
-    import export_json  # type: ignore[no-redef]
     import windows  # type: ignore[no-redef]
 
 
@@ -86,7 +85,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     year = args.year.strip()
-    terms = export_json.select_term_codes(args.semester)
+    terms = db.select_term_codes(args.semester)
     if not year or not terms:
         print("error: set --year/--semester (or COUNT_YEAR/COUNT_SEM)",
               file=sys.stderr)

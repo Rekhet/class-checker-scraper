@@ -41,6 +41,23 @@ def blank_hd102_fields() -> dict:
     return f
 
 
+def hd102_form(work_type: str, year: str, term: str, *, page: int = 1,
+               page_size: int = 9999, extra: dict | None = None) -> dict:
+    """The full HD102 form for one term: workType=S (search page) or EX (Excel).
+    `extra` overlays filter fields (srchMrksGvMthd, srchOpenSbjtTm, ...). The
+    Excel honours the same filters but returns every match in one file; the
+    search page is hard-capped at 10 rows."""
+    f = blank_hd102_fields()
+    f.update({"workType": work_type, "pageNo": str(page), "srchOpenSchyy": year,
+              "srchOpenShtm": term, "srchLanguage": "ko",
+              "srchCurrPage": str(page), "srchPageSize": str(page_size)})
+    if work_type == "EX":
+        f["seeMore"] = "더보기"
+    if extra:
+        f.update(extra)
+    return f
+
+
 def mint_session(headless: bool = True, timeout_ms: int = 30000) -> dict:
     """Return {"cookies": {name: value}, "cookie_header": "...", "ua": "..."}.
 

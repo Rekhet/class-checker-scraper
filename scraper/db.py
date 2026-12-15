@@ -38,6 +38,33 @@ SAMPLE_METRICS = ("applied", "cart", "enrolled", "quota", "cancel_vacancy")
 SAMPLE_COLS = ("year", "term", "sbjt_cd", "lt_no", "ts", *SAMPLE_METRICS)
 PASS_COLS = ("year", "term", "ts", "applied", "cart", "enrolled", "full")
 
+
+def year_sem_code(year: str, sem: str) -> str | None:
+    """Term code for a 4-digit year and a semester name (spring|summer|fall|winter),
+    or None when either is malformed."""
+    if len(year) == 4 and year.isdigit() and sem in TERM_CODES:
+        return TERM_CODES[sem]
+    return None
+
+
+def select_term_codes(spec: str | None) -> list[str]:
+    """Expand semester aliases/codes ("fall", "all", "U0002...") into a
+    de-duplicated term-code list."""
+    out: list[str] = []
+    for raw in (spec or "").replace(" ", ",").split(","):
+        value = raw.strip()
+        if not value:
+            continue
+        if value.lower() in ("all", "전체"):
+            values = list(TERM_CODES.values())
+        else:
+            values = [TERM_CODES.get(value.lower(), value)]
+        for code in values:
+            if code not in out:
+                out.append(code)
+    return out
+
+
 # Upcoming terms' catalog, one row per term (scraper/catalog_snapshot.py). The
 # cloud copy is written by the collect-catalog runner; the local copy records
 # the snapshot last applied to `classes`.

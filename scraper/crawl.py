@@ -157,20 +157,6 @@ def parse_collection_spec(values: str | list[str]) -> frozenset[str]:
     return frozenset(names)
 
 
-def _search_form(year: str, term: str, *, page: int = 1, page_size: int = 9999,
-                 extra: dict | None = None) -> dict:
-    """Full HD102 form for a workType=S term search; returns the whole roster
-    (each result item carries its exact schedule + live enrollment counts).
-    `extra` overlays additional filter fields (e.g. srchMrksGvMthd) on the form."""
-    f = snu_session.blank_hd102_fields()
-    f.update({"workType": "S", "pageNo": str(page), "srchOpenSchyy": year,
-              "srchOpenShtm": term, "srchLanguage": "ko",
-              "srchCurrPage": str(page), "srchPageSize": str(page_size)})
-    if extra:
-        f.update(extra)
-    return f
-
-
 class SnuClient:
     """requests session with sugang cookies; re-mints on auth expiry."""
 
@@ -222,9 +208,8 @@ class SnuClient:
     def search_page(self, year: str, term: str, *, page: int = 1,
                     page_size: int = 9999, extra: dict | None = None) -> str:
         """One page of search-result HTML for a term (workType=S)."""
-        return self._post(SEARCH_URL, _search_form(year, term, page=page,
-                                                   page_size=page_size,
-                                                   extra=extra)).text
+        return self._post(SEARCH_URL, snu_session.hd102_form(
+            "S", year, term, page=page, page_size=page_size, extra=extra)).text
 
 
 # Concurrent search-page fetches per term. The server renders 10 rows per page

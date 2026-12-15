@@ -23,20 +23,6 @@ EXCEL_URL = f"{snu_session.BASE}/sugang/cc/cc100InterfaceExcel.action"
 HEADER_ROW = 2   # row0 title, row1 filter summary, row2 column names
 
 
-def _excel_form(year: str, term: str, extra: dict | None = None) -> dict:
-    """Full HD102 form the page submits for workType=EX (no time filter).
-    `extra` overlays additional filter fields (e.g. srchMrksGvMthd) — the export
-    honours the same search filters as workType=S, but returns the FULL result
-    set in one file (the HTML search is hard-capped at 10 rows per page)."""
-    f = snu_session.blank_hd102_fields()
-    f.update({"workType": "EX", "pageNo": "1", "srchOpenSchyy": year,
-              "srchOpenShtm": term, "srchLanguage": "ko",
-              "srchCurrPage": "1", "srchPageSize": "9999", "seeMore": "더보기"})
-    if extra:
-        f.update(extra)
-    return f
-
-
 def fetch_excel(client, year: str, term: str, retries: int = 4,
                 extra: dict | None = None) -> bytes:
     """POST the EX form and return raw .xls bytes. The first request after a
@@ -44,7 +30,7 @@ def fetch_excel(client, year: str, term: str, retries: int = 4,
     the file, so validate the BIFF magic and re-mint + retry if it's not there."""
     body = b""
     for attempt in range(retries):
-        body = client._post(EXCEL_URL, _excel_form(year, term, extra=extra)).content
+        body = client._post(EXCEL_URL, snu_session.hd102_form("EX", year, term, extra=extra)).content
         if body[:4] == _XLS_MAGIC:
             return body
         # empty term replies with a tiny "history.go(-1)" script -> no data

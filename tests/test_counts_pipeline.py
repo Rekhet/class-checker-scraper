@@ -400,7 +400,7 @@ class CountsPipelineTests(unittest.TestCase):
 
     def test_export_term_selection_accepts_semester_alias(self) -> None:
         self.assertEqual(
-            export_json.select_term_codes("fall"),
+            db.select_term_codes("fall"),
             ["U000200002U000300001"],
         )
 

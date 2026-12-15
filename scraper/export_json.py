@@ -460,25 +460,6 @@ def export_syllabus(conn, out_dir: Path, skipped: list | None = None) -> int:
     return written
 
 
-def select_term_codes(spec: str | None) -> list[str]:
-    """Expand semester aliases/codes into a de-duplicated term-code list."""
-    if not spec:
-        return []
-    out: list[str] = []
-    for raw in spec.replace(" ", ",").split(","):
-        value = raw.strip()
-        if not value:
-            continue
-        if value.lower() in ("all", "전체"):
-            values = list(TERM_CODES.values())
-        else:
-            values = [TERM_CODES.get(value.lower(), value)]
-        for code in values:
-            if code not in out:
-                out.append(code)
-    return out
-
-
 def current_term(env) -> tuple[str, str]:
     """(year, term code) of the term being counted: COUNT_YEAR/COUNT_SEM from
     collect.env, else YEAR/SEM. YEAR/SEM can name another term on a manual
@@ -967,7 +948,7 @@ def main(argv: list[str] | None = None) -> int:
         OUT.mkdir(parents=True, exist_ok=True)
         if args.trend_only or args.current:
             years = [x for x in args.years.replace(" ", ",").split(",") if x]
-            terms = select_term_codes(args.terms)
+            terms = db.select_term_codes(args.terms)
             if args.current and not (years and terms):
                 raise SystemExit("--current needs --years and --terms (the collected term)")
             written = export_trend_only(conn, years=years, terms=terms,

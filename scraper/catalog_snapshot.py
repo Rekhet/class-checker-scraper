@@ -97,11 +97,12 @@ def parse_terms(spec: str, *, count_year: str, count_sem: str) -> list[tuple[str
     out, bad = [], []
     for entry in (spec or "").split():
         year, _, sem = entry.partition(":")
-        if not (len(year) == 4 and year.isdigit() and sem in TERM_CODES):
+        code = db.year_sem_code(year, sem)
+        if code is None:
             bad.append(entry)
             continue
         if (year, sem) != (count_year, count_sem):
-            out.append((year, TERM_CODES[sem]))
+            out.append((year, code))
     if bad:
         raise ValueError(f"UPCOMING_TERMS entries not YEAR:spring|summer|fall|winter: "
                          f"{' '.join(bad)}")

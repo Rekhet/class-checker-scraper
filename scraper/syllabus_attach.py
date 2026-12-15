@@ -51,12 +51,12 @@ import requests
 try:
     from . import db
     from .catalog_snapshot import (
-        SnapshotError, TERM_CODES, _canonical_json, _remote, open_local,
+        SnapshotError, _canonical_json, _remote, open_local,
         parse_terms, push_snapshot_row, with_remote)
 except ImportError:  # pragma: no cover - direct script execution
     import db  # type: ignore[no-redef]
     from catalog_snapshot import (  # type: ignore[no-redef]
-        SnapshotError, TERM_CODES, _canonical_json, _remote, open_local,
+        SnapshotError, _canonical_json, _remote, open_local,
         parse_terms, push_snapshot_row, with_remote)
 
 URL = "https://sugang.snu.ac.kr/sugang/cc/cc103ajax.action"
@@ -143,10 +143,11 @@ def push(remote, snap: dict, *, now: str) -> str:
 def target_terms(env: dict) -> list[tuple[str, str]]:
     """The counted term plus UPCOMING_TERMS, as (year, term code)."""
     year, sem = env.get("COUNT_YEAR", ""), env.get("COUNT_SEM", "")
-    if not (len(year) == 4 and year.isdigit() and sem in TERM_CODES):
+    code = db.year_sem_code(year, sem)
+    if code is None:
         raise ValueError(f"COUNT_YEAR/COUNT_SEM not set to YEAR and "
                          f"spring|summer|fall|winter: {year!r} {sem!r}")
-    return [(year, TERM_CODES[sem]),
+    return [(year, code),
             *parse_terms(env.get("UPCOMING_TERMS", ""), count_year=year, count_sem=sem)]
 
 
