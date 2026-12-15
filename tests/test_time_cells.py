@@ -62,7 +62,8 @@ class FillMissingTests(unittest.TestCase):
                 {"sbjt_cd": "C", "lt_no": "001", "slots": []}]
         found = {("A", "001"): cells_of(4, "13:00", "14:50"),
                  ("B", "001"): cells_of(1, "14:00", "15:50")}
-        filled = tc.fill_missing(recs, found, {("B", "001"): 2.0})
+        recs[1]["hours"] = 2.0
+        filled = tc.fill_missing(recs, found)
         self.assertEqual(filled, 1)
         self.assertEqual(recs[0]["slots"], [excel_slot])
         self.assertEqual(times(recs[1]["slots"]), [(1, "14:00", "15:50")])
@@ -92,7 +93,7 @@ class CrawlTermTimingTests(unittest.TestCase):
                  "professor": "", "college": "", "department": "", "classification": [],
                  "grade": "", "credits": 3, "quota": 10, "quota_returning": None,
                  "applied": 0, "enrolled": None, "cart": 0, "room": "", "language": "",
-                 "status": "", "slots": []} for i in range(2)]
+                 "status": "", "slots": [], "hours": 4.0} for i in range(2)]
         found = {("A0", "001"): cells_of(1, "16:00", "17:50") | cells_of(3, "16:00", "17:50")}
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -100,7 +101,6 @@ class CrawlTermTimingTests(unittest.TestCase):
         self.addCleanup(conn.close)
         db.init_schema(conn)
         with patch.object(crawl.excel, "parse_excel", return_value=recs), \
-             patch.object(crawl.excel, "weekly_hours", return_value={("A0", "001"): 4.0}), \
              patch.object(crawl.time_cells, "sweep", return_value=found) as sweep:
             out = crawl.crawl_term(conn, object(), "2027", "U000200001U000300001",
                                    collect_enrollment=False, collect_grading=False,

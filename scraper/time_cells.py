@@ -15,7 +15,8 @@ Cell semantics, checked against 2026 1·2학기 published times (2026-12-16):
 * so the start is exact, the end is known only to within one cell: 11:00-11:50
   and 11:00-12:15 both match the single cell 11:00.
 
-The end comes from the Excel's weekly hours (강의 + 실습), see `meeting_lengths`.
+The end comes from the Excel's weekly hours (강의 + 실습, the record's `hours`),
+see `meeting_lengths`.
 On 2026 1·2학기 this reproduced the published lengths of about 97.7% of classes;
 the rest are mixed weeks such as 75/50/75 min where the 50-min day is unknown.
 Rooms are not recoverable this way and stay empty.
@@ -104,14 +105,14 @@ def slots_for(cells: set[tuple[int, int]], weekly_hours: float) -> list[dict]:
             for (day, start, _), length in zip(ms, lengths)]
 
 
-def fill_missing(recs: list[dict], found: dict, hours: dict) -> int:
-    """Give each record without Excel slots the swept ones. Excel times always
-    win. Returns how many records were filled."""
+def fill_missing(recs: list[dict], found: dict) -> int:
+    """Give each Excel record without slots the swept ones (its `hours` field
+    sets the end). Excel times always win. Returns how many were filled."""
     filled = 0
     for rec in recs:
         key = (rec["sbjt_cd"], rec["lt_no"])
         if rec.get("slots") or key not in found:
             continue
-        rec["slots"] = slots_for(found[key], hours.get(key, 0.0))
+        rec["slots"] = slots_for(found[key], rec.get("hours", 0.0))
         filled += 1
     return filled

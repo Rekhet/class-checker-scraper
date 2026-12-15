@@ -389,7 +389,7 @@ def crawl_term(conn, client: SnuClient, year: str, term: str, *,
     recs = excel.parse_excel(content, year, term) if content else []
 
     classes = slot_rows = timeless = 0
-    timeless_map: dict[tuple, int] = {}   # (sbjt_cd, lt_no) -> cid, for timing recovery
+    timeless_map: dict[tuple, tuple] = {}   # (sbjt_cd, lt_no) -> (cid, weekly hours)
     for i, c in enumerate(recs):
         cid = db.upsert_class(conn, c)
         classes += 1
@@ -399,7 +399,7 @@ def crawl_term(conn, client: SnuClient, year: str, term: str, *,
                     slot_rows += 1
         else:
             timeless += 1
-            timeless_map[(c["sbjt_cd"], c["lt_no"])] = cid
+            timeless_map[(c["sbjt_cd"], c["lt_no"])] = (cid, c.get("hours", 0.0))
         if progress and (i % 250 == 0 or i + 1 == len(recs)):
             progress({"term": term, "label": label, "slot_index": i + 1,
                       "slot_total": len(recs), "slot_label": "강좌 파싱",
@@ -415,12 +415,11 @@ def crawl_term(conn, client: SnuClient, year: str, term: str, *,
             progress({"phase": "time-cells", "term": term, "label": label,
                       "slot_label": "수업교시 필터로 시간 보강"})
         found = time_cells.sweep(client, year, term)
-        hours = excel.weekly_hours(content)
-        for key, cid in timeless_map.items():
+        for key, (cid, hours) in timeless_map.items():
             cells = found.get(key)
             if not cells:
                 continue
-            for block in time_cells.slots_for(cells, hours.get(key, 0.0)):
+            for block in time_cells.slots_for(cells, hours):
                 if db.add_slot(conn, cid, block):
                     slot_rows += 1
             recovered += 1

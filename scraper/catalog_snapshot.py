@@ -236,7 +236,7 @@ def _collect_one(client, year: str, term: str, label: str) -> dict:
     if any(not r["slots"] for r in recs):
         # The Excel lags the timetable; the 수업교시 filter already knows it.
         found = time_cells.sweep(client, year, term)
-        filled = time_cells.fill_missing(recs, found, excel.weekly_hours(content))
+        filled = time_cells.fill_missing(recs, found)
         print(f"{label}: times from 수업교시 filter for {filled} classes", flush=True)
     methods = crawl.grading_methods(client, year, term, label=label)
     switchable = crawl.grading_switchable(client, year, term, label=label)
