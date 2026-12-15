@@ -25,8 +25,6 @@ COPY_ORDER = ["terms", "classes", "class_slots", "crawl_runs",
 # of writing the whole roster. Sample history is deliberately NOT copied:
 # the export reads it locally, and the cloud only needs the baseline.
 
-_insert_chunked = db.insert_chunked
-
 
 def migrate(src_path=db.DB_PATH) -> dict:
     src = sqlite3.connect(str(src_path))
@@ -49,7 +47,7 @@ def migrate(src_path=db.DB_PATH) -> dict:
         if not rows:
             continue
         cols = list(rows[0].keys())
-        _insert_chunked(dst, t, cols, [tuple(r[c] for c in cols) for r in rows])
+        db.insert_chunked(dst, t, cols, [tuple(r[c] for c in cols) for r in rows])
         dst.commit()
     dst.sync()
     src.close()

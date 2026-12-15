@@ -77,14 +77,31 @@ class SampleCountsBatchingTests(unittest.TestCase):
         delta = abs((expected.replace(tzinfo=None) - got).total_seconds())
         self.assertLess(delta, 60, f"ts {ts} not in Asia/Seoul wall-clock time")
 
-    def test_insert_chunked_available_from_db(self) -> None:
-        raw = sqlite3.connect(":memory:")
-        raw.execute("CREATE TABLE t (a INTEGER, b TEXT)")
-        statements = db.insert_chunked(
-            raw, "t", ["a", "b"], [(i, "x") for i in range(7)], chunk_rows=3
-        )
-        self.assertEqual(statements, 3)
-        self.assertEqual(raw.execute("SELECT COUNT(*) FROM t").fetchone()[0], 7)
+
+
+class InsertChunkedTests(unittest.TestCase):
+    def _dst(self):
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE t (a INTEGER, b TEXT)")
+        return conn
+
+    def test_inserts_all_rows_across_chunks(self) -> None:
+        dst = self._dst()
+        rows = [(i, f"r{i}") for i in range(7)]
+        statements = db.insert_chunked(dst, "t", ["a", "b"], rows, chunk_rows=3)
+        self.assertEqual(dst.execute("SELECT a, b FROM t ORDER BY a").fetchall(), rows)
+        self.assertEqual(statements, 3)  # 3 + 3 + 1
+
+    def test_handles_empty_rows(self) -> None:
+        dst = self._dst()
+        self.assertEqual(db.insert_chunked(dst, "t", ["a", "b"], [], chunk_rows=3), 0)
+        self.assertEqual(dst.execute("SELECT COUNT(*) FROM t").fetchone()[0], 0)
+
+    def test_preserves_null_values(self) -> None:
+        dst = self._dst()
+        rows = [(1, None), (None, "x")]
+        db.insert_chunked(dst, "t", ["a", "b"], rows, chunk_rows=10)
+        self.assertEqual(dst.execute("SELECT a, b FROM t ORDER BY rowid").fetchall(), rows)
 
 
 if __name__ == "__main__":
