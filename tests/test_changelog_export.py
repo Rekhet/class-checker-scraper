@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import csv
-import io
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scraper import changelog, export
+from scraper import changelog
 
 
 def _cls(name, *, prof="김교수", slots=(("09:00", "10:15"),), cls=("학사", "전선"), quota=30):
@@ -49,28 +47,6 @@ class ChangelogDiffTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
         self.assertIn("summary: new=1 removed=0 changed=0", text)
         self.assertIn("NEW\t2026/T1\tA(001)\t가", text)
-
-
-class ExportTests(unittest.TestCase):
-    ROWS = [{**_cls("통계학"), "year": "2026", "term": "U000200002U000300001",
-             "sbjt_cd": "326.211", "lt_no": "001", "applied": 10, "enrolled": 9}]
-
-    def test_csv_opens_in_excel_as_utf8(self) -> None:
-        data = export.to_csv(self.ROWS)
-        self.assertTrue(data.startswith(b"\xef\xbb\xbf"))          # BOM
-        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
-        self.assertEqual(len(rows), 2)
-        self.assertIn("통계학", rows[1])
-
-    def test_xlsx_is_a_workbook_with_the_same_rows(self) -> None:
-        try:
-            import openpyxl
-        except ImportError:
-            self.skipTest("openpyxl (export extra) not installed")
-        wb = openpyxl.load_workbook(io.BytesIO(export.to_xlsx(self.ROWS)))
-        ws = wb.active
-        self.assertEqual(ws.max_row, 2)
-        self.assertIn("통계학", [c.value for c in ws[2]])
 
 
 if __name__ == "__main__":

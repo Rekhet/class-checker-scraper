@@ -7,7 +7,6 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 from unittest.mock import patch
 

@@ -5,7 +5,7 @@ GitHub's own `schedule` trigger proved unreliable for this repo (one firing in
 ten hours), so an external cron-job.org job POSTs a workflow_dispatch to the
 collect-counts workflow instead. One run of this script completes the setup:
 
-    scripts/setup-cron-dispatch <github-pat> <cronjob-api-key>
+    .venv/bin/python scripts/setup_cron_dispatch.py <github-pat> <cronjob-api-key>
 
   1. verifies the PAT can see the workflow (Actions read),
   2. fires one test workflow_dispatch and confirms GitHub accepted it,

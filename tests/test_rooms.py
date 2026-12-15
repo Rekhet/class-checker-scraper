@@ -5,7 +5,7 @@ import json
 import unittest
 from pathlib import Path
 
-from scraper import db, rooms
+from scraper import rooms
 from tests._helpers import make_memory_db
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "room_names.json"

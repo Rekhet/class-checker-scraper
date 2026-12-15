@@ -27,7 +27,6 @@ from urllib.parse import urlparse, parse_qs
 
 import db
 import crawl
-import export
 import process_lock
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -90,10 +89,6 @@ _crawl_lock = threading.Lock()
 _refresh_lock = threading.Lock()
 REFRESH = {"running": False, "progress": {}, "result": None, "error": None}
 COUNTS = {"running": False, "progress": {}, "result": None, "error": None}
-# Cap concurrent full-catalog exports — each builds the whole file (CPU/memory),
-# so unbounded parallel requests are a cheap DoS. Excess requests get 429.
-EXPORT_MAX = int(os.environ.get("EXPORT_MAX_CONCURRENT", "2"))
-_export_sem = threading.BoundedSemaphore(EXPORT_MAX)
 
 
 def _run_job(state: dict, label: str, fn):
@@ -148,8 +143,6 @@ _LIST_ROUTES = {
     "/api/terms": ("terms", db.list_terms),
     "/api/departments": ("departments", db.list_departments),
     "/api/classifications": ("classifications", db.list_classifications),
-    "/api/grades": ("grades", db.list_grades),
-    "/api/gradings": ("gradings", db.list_gradings),
     "/api/timestats": ("stats", db.time_stats),
 }
 
@@ -215,10 +208,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({key: query(conn)})
         if u.path == "/api/search":
             return self._search(q)
-        if u.path == "/api/export.csv":
-            return self._export(q, "csv")
-        if u.path == "/api/export.xlsx":
-            return self._export(q, "xlsx")
         if u.path == "/api/status":
             return self._status()
         # any other GET -> a web asset, so the frontend can use relative paths
@@ -304,35 +293,6 @@ class Handler(BaseHTTPRequestHandler):
             total = db.search_count(conn, **f)
         self._json({"count": len(rows), "total": total, "offset": offset,
                     "classes": rows})
-
-    def _export(self, q, fmt):
-        """Stream the FULL filtered result set (no 500 cap) as CSV or XLSX."""
-        if not _export_sem.acquire(blocking=False):   # too many concurrent exports
-            return self._json({"error": "export busy, retry shortly"}, 429)
-        try:
-            with db.connect() as conn:
-                rows = db.iter_classes(conn, **self._filters(q))   # paged/chunked stream
-                if fmt == "csv":
-                    data = export.to_csv(rows)
-                    ctype, fn = "text/csv; charset=utf-8", "classes.csv"
-                else:
-                    data = export.to_xlsx(rows)
-                    ctype = ("application/vnd.openxmlformats-officedocument"
-                             ".spreadsheetml.sheet")
-                    fn = "classes.xlsx"
-        except ImportError:   # openpyxl missing for xlsx
-            return self._json({"error": "xlsx export needs openpyxl"}, 501)
-        except Exception as e:  # noqa: BLE001 - return a clean 500, don't reset the socket
-            log.exception("export failed")
-            return self._json({"error": f"export failed: {e}"}, 500)
-        finally:
-            _export_sem.release()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Disposition", f'attachment; filename="{fn}"')
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
 
     def _read_json_body(self):
         """Parse the request body as JSON; missing/empty/malformed -> {}. For the

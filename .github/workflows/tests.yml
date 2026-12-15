@@ -29,7 +29,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked --extra turso --extra speed --extra export --extra dev
+        run: uv sync --locked --extra turso --extra speed --extra dev
 
       - name: Shell script syntax
         run: bash -n scripts/*.sh refresh.sh serve.sh flush.sh

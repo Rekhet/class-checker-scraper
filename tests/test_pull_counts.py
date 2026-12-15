@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import unittest
 
-from scraper import db
 from scraper.pull_counts import merge_samples
 from tests._helpers import make_memory_db
 

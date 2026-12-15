@@ -12,13 +12,11 @@ alone; failed runs leave their journal excerpt in data/logs/failures/.
 """
 from __future__ import annotations
 
-import logging
 from datetime import datetime
 from pathlib import Path
 
 import db
 
-log = logging.getLogger("class-checker")
 LOG_DIR = Path(__file__).resolve().parent.parent / "data" / "logs"
 _DAYS = "월화수목금토일"
 

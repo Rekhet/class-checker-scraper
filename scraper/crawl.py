@@ -299,30 +299,6 @@ def fetch_live_classes(client: SnuClient, year: str, term: str, *,
     return fetched
 
 
-def excel_count_fields(row: dict) -> dict:
-    """Map one Excel roster row onto the live-count columns.
-
-    The Excel export's 수강신청인원 is the RAW application count including
-    pending 정원외신청 — the exact value the search HTML reports as 총수강인원
-    (our `enrolled` series) — while the HTML's 신청 column caps at the quota.
-    Reproducing both keeps the two historical series seamless.
-    """
-    raw, quota = row.get("applied"), row.get("quota")
-    applied = raw if raw is None or quota is None else min(raw, quota)
-    return {"applied": applied, "enrolled": raw, "quota": quota,
-            "cart": row.get("cart")}
-
-
-def fetch_excel_counts(client: SnuClient, year: str, term: str) -> list[dict]:
-    """Whole-term counts in ONE request via the Excel export — NOT the wired
-    collection path. The export returns every class at once (the HTML endpoint
-    hard-caps at 10 rows per page), but its freshness cannot be verified short
-    of a full HTML crawl, so live collection stays on the paged HTML. Kept as
-    a diagnostic/comparison tool."""
-    rows = excel.parse_excel(excel.fetch_excel(client, year, term), year, term)
-    return [{**r, **excel_count_fields(r)} for r in rows]
-
-
 def refresh_counts(conn, client: SnuClient, year: str, term: str, *,
                    label: str = "", progress: ProgressFn | None = None,
                    collect_cart: bool = True, collect_enrollment: bool = True,

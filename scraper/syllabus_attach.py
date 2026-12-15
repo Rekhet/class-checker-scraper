@@ -220,8 +220,6 @@ def fetch_term(http, year: str, term: str, keys, *, interval: float = INTERVAL,
     return attach, missing
 
 
-_with_remote = with_remote
-
 
 def collect(terms, *, dry_run: bool = False, force: bool = False,
             skip_existing: bool = False, http=None, remote_factory=_remote) -> int:
@@ -238,7 +236,7 @@ def collect(terms, *, dry_run: bool = False, force: bool = False,
                     return None
                 prev = json.loads(zlib.decompress(bytes(row[0])))["classes"] if row else {}
                 return roster(remote, year, term), prev
-            got = _with_remote(remote_factory, read)
+            got = with_remote(remote_factory, read)
             if got is None:
                 print(f"{where}: already stored, skipped", flush=True)
                 continue
@@ -270,7 +268,7 @@ def collect(terms, *, dry_run: bool = False, force: bool = False,
                 check_snapshot(remote, snap, total=len(keys),
                                min_keep=0.0 if force else MIN_KEEP)
                 return push(remote, snap, now=_now())
-            status = _with_remote(remote_factory, store)
+            status = with_remote(remote_factory, store)
             print(f"{where}: {snap['classes']} classes, roster {len(keys)}, "
                   f"missing {snap['missing']}, carried {len(carried)}, {len(snap['payload']) // 1024} KB, {status}",
                   flush=True)

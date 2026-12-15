@@ -21,9 +21,6 @@ import argparse
 import os
 import sys
 from datetime import datetime
-from pathlib import Path
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 try:
     from . import db, export_json, windows

@@ -28,7 +28,6 @@ catalog current. Usage (TURSO_DATABASE_URL/TURSO_AUTH_TOKEN in the env):
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 try:

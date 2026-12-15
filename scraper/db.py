@@ -939,7 +939,7 @@ def _collection_now():
 
 
 def sample_counts(conn: sqlite3.Connection, year_terms, ts: str | None = None,
-                  keep_days: int | None = None, collect_cart: bool = True,
+                  collect_cart: bool = True,
                   collect_enrolled: bool = True,
                   collect_applied: bool = True) -> int:
     """Record one collection pass for the given (year, term) scope, stamped `ts`.
@@ -967,8 +967,7 @@ def sample_counts(conn: sqlite3.Connection, year_terms, ts: str | None = None,
     databases whose baselines diverge stay diverged in silence; the keyframe is
     what makes that self-healing.
 
-    `keep_days` is accepted for compatibility and ignored: deleting old rows
-    would erase the baseline that later samples are deltas against, and the
+    Old rows are never deleted: later samples are deltas against them, and the
     history is the product here.
     """
     ts = ts or _collection_now().isoformat(timespec="seconds")
@@ -1297,21 +1296,6 @@ def search(conn: sqlite3.Connection, *, limit: int | None = 500,
         sql += " LIMIT -1 OFFSET ?"; params.append(offset)
 
     return _hydrate_classes(conn, conn.execute(sql, params).fetchall())
-
-
-def iter_classes(conn: sqlite3.Connection, *, page: int = 2000, **filters):
-    """Yield matching classes a page at a time (each page also chunks its slot
-    fetch). Lets exports stream chunk-by-chunk instead of materialising the whole
-    catalog — and never blows the SQL-variable cap, however large the result."""
-    offset = 0
-    while True:
-        rows = search(conn, limit=page, offset=offset, **filters)
-        if not rows:
-            break
-        yield from rows
-        if len(rows) < page:
-            break
-        offset += page
 
 
 def time_stats(conn: sqlite3.Connection) -> list[dict]:

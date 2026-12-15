@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scraper import db
 from scraper.export_json import (decode_trend, export_trend,
                                  export_trend_archives, live_bounds)
 from tests._helpers import make_memory_db
@@ -177,7 +176,6 @@ class CheckpointTests(unittest.TestCase):
 
 class CheckpointRollForwardTests(unittest.TestCase):
     def test_a_checkpoint_rolls_forward_when_the_live_window_moves(self) -> None:
-        import sqlite3 as _sqlite
         from unittest.mock import patch
         import scraper.export_json as ej
 
