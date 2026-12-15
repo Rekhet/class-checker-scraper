@@ -179,10 +179,8 @@ def apply_snapshot(local, row) -> dict:
         switchable = {tuple(k.split("|")) for k in data["switchable"]}
         db.apply_grading(local, year, term, methods, switchable)
         local.execute(
-            "INSERT OR REPLACE INTO catalog_snapshots"
-            "(year, term, label, digest, classes, fetched_at, checked_at, payload)"
-            " VALUES (?,?,?,?,?,?,?,?)",
-            (year, term, label, digest, classes, fetched_at, checked_at, payload))
+            f"INSERT OR REPLACE INTO catalog_snapshots({', '.join(_CATALOG_COLS)})"
+            f" VALUES ({','.join('?' * len(_CATALOG_COLS))})", tuple(row))
         local.commit()
         db.finish_run(local, run_id, "done", "catalog snapshot", classes, slots)
     except Exception as e:
@@ -221,8 +219,8 @@ def pull(remote, local, *, now: str | None = None,
         if have.get((year, term)) == digest:
             continue
         row = remote.execute(
-            "SELECT year, term, label, digest, classes, fetched_at, checked_at, payload"
-            " FROM catalog_snapshots WHERE year=? AND term=?", (year, term)).fetchone()
+            f"SELECT {', '.join(_CATALOG_COLS)} FROM catalog_snapshots"
+            " WHERE year=? AND term=?", (year, term)).fetchone()
         apply_snapshot(local, tuple(row))
         applied.append((year, term))
     return {"terms": len(cloud), "applied": applied, "stale": stale}

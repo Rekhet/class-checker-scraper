@@ -1283,7 +1283,7 @@ def _group_slots(rows, by_id: dict[int, list]) -> None:
 
 
 def _slots_by_id(conn: sqlite3.Connection, ids: list[int],
-                 batch: int = 900) -> dict[int, list]:
+                 batch: int = _MAX_PARAMS_PER_STATEMENT) -> dict[int, list]:
     """class_id -> [slot dicts], fetched in batches. SQLite caps bound variables
     (SQLITE_MAX_VARIABLE_NUMBER: 999 pre-3.32, 32766 after), so an unbounded
     `IN (?,?,...)` over a full-catalog export blows that limit — chunk to stay under."""

@@ -293,8 +293,8 @@ def pull(remote, local, *, now: str, max_age_hours: float = MAX_AGE_HOURS,
     have = {(r[0], r[1]): r[2] for r in local.execute(
         "SELECT year, term, digest FROM syllabus_attach_snapshots").fetchall()}
     rows = remote.execute(
-        "SELECT year, term, digest, classes, missing, collected_at, checked_at, payload"
-        " FROM syllabus_attach_snapshots ORDER BY year, term").fetchall()
+        f"SELECT {', '.join(_SYLLABUS_COLS)} FROM syllabus_attach_snapshots"
+        " ORDER BY year, term").fetchall()
     applied, stale = [], []
     uncollected = [t for t in targets if t not in {(r[0], r[1]) for r in rows}]
     for row in rows:
@@ -305,9 +305,8 @@ def pull(remote, local, *, now: str, max_age_hours: float = MAX_AGE_HOURS,
         if have.get((year, term)) == digest:
             continue
         local.execute(
-            "INSERT OR REPLACE INTO syllabus_attach_snapshots"
-            "(year, term, digest, classes, missing, collected_at, checked_at, payload)"
-            " VALUES (?,?,?,?,?,?,?,?)", tuple(row))
+            f"INSERT OR REPLACE INTO syllabus_attach_snapshots({', '.join(_SYLLABUS_COLS)})"
+            f" VALUES ({','.join('?' * len(_SYLLABUS_COLS))})", tuple(row))
         applied.append((year, term))
     local.commit()
     return {"terms": len(rows), "applied": applied, "stale": stale,
