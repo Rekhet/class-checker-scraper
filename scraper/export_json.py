@@ -592,13 +592,19 @@ def _build_resolver(identity: dict, synth_to_email: dict | None = None):
         if rep_email:
             base = _email_id(rep_email)                # real ID: merges renames, splits homonyms
         else:
-            base = _synth_id(name, dept)
+            synth = _synth_id(name, dept)
+            base = synth
             rules = split_map.get((_norm_name(name), (dept or "").strip()))
             if rules:
                 tk = _term_key(term_pair)
                 for cutoff, before, after in rules:
                     base = before if tk <= cutoff else after   # <=cutoff = older era
                     break
+            # An offering without a backfilled email (a term collected after the
+            # last backfill) would otherwise split from the same person's email-era
+            # history. When this name|dept maps to exactly one email id, use it.
+            if base == synth:
+                base = translate(synth)
         return merge_map.get(base, base)   # remap merged members to canonical
     return resolve
 
