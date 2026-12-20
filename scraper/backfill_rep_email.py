@@ -27,7 +27,9 @@ without an email although the catalog now names a professor (a term fetched
 before its professors were assigned) once they are `--recheck-days` old —
 newest terms first. Exit 0 = no stored email changed, 4 = an email was added or
 changed (identities move: export every term), 3 = some requests failed (they
-are retried next run; emails may have changed too).
+are retried next run; emails may have changed too) or more than
+max(10, 10%) of the classes got no answer even from a fresh session. A class
+that gets none (sugang has no syllabus data for it) is cached email-less.
 
 Usage:
     ./.venv/bin/python scraper/backfill_rep_email.py [--rps 10] [--retry-failed] [--limit N]
@@ -194,7 +196,7 @@ def main() -> int:
     http = new_http(sess)
     print("SESSION minted", flush=True)
 
-    done = ok = fail = with_email = remints = changed = 0
+    done = ok = fail = with_email = remints = changed = noanswer = 0
     consecutive_bad = 0
     t0 = time.time()
     try:
@@ -208,8 +210,14 @@ def main() -> int:
                 http = new_http(sess)
                 res = fetch_one(http, key)
                 if res is None:
-                    res = {"ok": 0, "http_status": -2, "rep_email": None,
-                           "rep_email2": None, "prof_nm": None, "list03_rowcnt": None}
+                    # a fresh session got no JSON either: sugang has nothing for
+                    # this class (seen 2026-12-20 on old-term classes). Scheduled
+                    # mode caches it as an email-less answer (re-asked after
+                    # --recheck-days) instead of failing every run.
+                    noanswer += 1
+                    res = {"ok": 1 if args.scheduled else 0, "http_status": -2,
+                           "rep_email": None, "rep_email2": None, "prof_nm": None,
+                           "list03_rowcnt": None}
             if res["ok"] and res["rep_email"] != cached_email(conn, key):
                 changed += 1
             if res["ok"] or cached_email(conn, key) is None:
@@ -244,11 +252,14 @@ def main() -> int:
     finally:
         conn.commit()
     print(f"DONE done={done}/{total} ok={ok} email={with_email} changed={changed} fail={fail} "
+          f"noanswer={noanswer} "
           f"remints={remints} elapsed={ (time.time()-t0)/60:.1f}min", flush=True)
     conn.close()
     if not args.scheduled:
         return 0
-    if fail or done < total:
+    # network errors, an interrupted run, or so many unanswered classes that
+    # the endpoint itself looks broken
+    if fail or done < total or noanswer > max(10, done // 10):
         return EXIT_FAILED
     return EXIT_CHANGED if changed else 0
 

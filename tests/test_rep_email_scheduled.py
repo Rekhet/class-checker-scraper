@@ -69,6 +69,8 @@ class ScheduledRepEmailTests(unittest.TestCase):
     def _run(self, answers):
         def fake_fetch(_http, key):
             email = answers.get(key[3])
+            if email == "NOANSWER":
+                return None
             if email == "FAIL":
                 return {"ok": 0, "http_status": -1, "rep_email": None, "rep_email2": None,
                         "prof_nm": None, "list03_rowcnt": None}
@@ -94,6 +96,26 @@ class ScheduledRepEmailTests(unittest.TestCase):
 
     def test_exit_3_when_a_request_failed(self) -> None:
         self.assertEqual(self._run({"NEWCLASS": "FAIL", "ASSIGNED": "lee@snu.ac.kr"}), bre.EXIT_FAILED)
+
+    def test_a_class_without_an_answer_is_cached_and_does_not_fail_the_run(self) -> None:
+        # sugang answers some old classes with no JSON even on a fresh session
+        self.assertEqual(self._run({"ERRORED": "NOANSWER", "ASSIGNED": "lee@snu.ac.kr"}),
+                         bre.EXIT_CHANGED)
+        conn = sqlite3.connect(self.db)
+        row = conn.execute("SELECT ok, http_status FROM class_rep_email WHERE sbjt_cd='ERRORED'").fetchone()
+        conn.close()
+        self.assertEqual(row, (1, -2))
+        self.assertEqual(self.mint.call_count, 2)      # one re-mint for that class
+
+    def test_many_unanswered_classes_fail_the_run(self) -> None:
+        conn = sqlite3.connect(self.db)
+        for i in range(12):
+            conn.execute("INSERT INTO classes VALUES (?,?,?,?,?,?,?)",
+                         (*_key("2027", "U000200001", f"NA{i:02d}"), ""))
+        conn.commit()
+        conn.close()
+        answers = {f"NA{i:02d}": "NOANSWER" for i in range(12)}
+        self.assertEqual(self._run(answers), bre.EXIT_FAILED)
 
     def test_nothing_to_do_mints_no_session(self) -> None:
         conn = sqlite3.connect(self.db)

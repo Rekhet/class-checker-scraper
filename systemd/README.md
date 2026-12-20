@@ -264,7 +264,10 @@ email-less rows older than 3 days whose catalog row now names a professor
 email stays in the local `class_rep_email` table; the export only hashes it into
 the professor id. Exit 4 (an email changed) makes the run export every term;
 exit 3 (some requests failed; retried next run) or any other failure still
-publishes and then fails the run (ops alert). With nothing to ask it exits 0
+publishes and then fails the run (ops alert). A class sugang answers with no
+JSON even on a fresh session (2021–2023 classes, seen 2026-12-20) is cached
+email-less and re-asked after 3 days; only more than max(10, 10%) such classes
+in one run count as a failure. With nothing to ask it exits 0
 without starting a browser session.
 
 `UPCOMING_TERMS` is read by the runner, so a change takes effect once pushed
