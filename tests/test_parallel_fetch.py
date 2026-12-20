@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import unittest
+from unittest import mock
 
 from scraper.crawl import fetch_live_classes
 
@@ -78,7 +79,8 @@ class ParallelFetchTests(unittest.TestCase):
         self.assertEqual(len(fetched), 50)
         self.assertEqual(client.calls.count(3), 2)  # failed once, retried
 
-    def test_page_survives_up_to_five_transient_failures(self) -> None:
+    @mock.patch("time.sleep")   # the retry backoff, not the behavior under test
+    def test_page_survives_up_to_five_transient_failures(self, _sleep) -> None:
         client = _StubClient(total=50, fail_pages={3}, failures_per_page=5)
 
         fetched = self._fetch(client)
@@ -86,7 +88,8 @@ class ParallelFetchTests(unittest.TestCase):
         self.assertEqual(len(fetched), 50)
         self.assertEqual(client.calls.count(3), 6)  # 1 try + 5 retries
 
-    def test_sixth_failure_gives_up(self) -> None:
+    @mock.patch("time.sleep")   # the retry backoff, not the behavior under test
+    def test_sixth_failure_gives_up(self, _sleep) -> None:
         client = _StubClient(total=50, fail_pages={3}, failures_per_page=6)
 
         with self.assertRaises(RuntimeError):
