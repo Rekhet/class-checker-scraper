@@ -2,8 +2,17 @@
   "merges": [
     {
       "canonical": "c4040e55-9b4a-5671-bd6e-72d630afa040",
-      "members": ["1b683543-f316-52bf-ba77-274ec73dc5fc"],
+      "members": [
+        "1b683543-f316-52bf-ba77-274ec73dc5fc"
+      ],
       "note": "최재원 deptless 자율세미나/자율연구(054.xxx) = 경제학부 최재원 (user-confirmed 2026-07-01)"
+    },
+    {
+      "canonical": "1e204eb9-4e29-5e62-9160-a69afa8d21c8",
+      "members": [
+        "a97467e4-d5c5-5626-9579-b1f6cafe1f89"
+      ],
+      "note": "이승복 치의과학과: 2020–2025 address and the 2026–2027 address are one person (public sources list one 이승복 at the dental school; 2026-04 KBRI director explains the teaching gap). Inferred, user-approved 2026-12-21"
     }
   ],
   "splits": []
