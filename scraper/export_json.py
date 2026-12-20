@@ -620,13 +620,61 @@ def _load_rep_emails(conn) -> dict:
             "rep_email, rep_email2 FROM class_rep_email WHERE ok=1").fetchall()
     except Exception:
         return {}
+    try:
+        names = {(r[0] or "").strip().lower(): r[1] for r in conn.execute(
+            "SELECT rep_email, prof_nm FROM class_rep_email WHERE ok=1 AND rep_email IS NOT NULL")}
+    except Exception:
+        names = {}
+    alias = _email_aliases(rows, names)
     out = {}
     for r in rows:
         email = (r["rep_email"] or r["rep_email2"] or "").strip()
         if email:
             out[(r["year"], r["shtm_fg"], r["deta_shtm_fg"],
-                 r["sbjt_cd"], r["lt_no"], r["subh_cd"])] = email
+                 r["sbjt_cd"], r["lt_no"], r["subh_cd"])] = alias.get(email.lower(), email)
     return out
+
+
+def _rep_name(prof_nm) -> str:
+    """'홍길동 (대표교수)<br>김철수' -> '홍길동' (the representative's name)."""
+    first = (prof_nm or "").split("<br>")[0]
+    return _norm_name(re.sub(r"\(.*?\)", "", first))
+
+
+def _email_aliases(rows, rep_name_by_email: dict) -> dict:
+    """lower(email) -> canonical email for addresses that are one person.
+
+    A class lists the representative's school email (profEmail) and an alternate
+    (profEmail2). When one class's alternate is ANOTHER class's school email and both
+    classes name the same representative, the two addresses are one person (2026-12-20:
+    김현철 지리교육과 taught 2026 1학기 under one address and 2026 2학기 under another
+    whose alternate was the first). Same name is required so a shared office address
+    never merges different people. Canonical = the address with the most classes."""
+    count: dict[str, int] = {}
+    for r in rows:
+        e = (r["rep_email"] or "").strip().lower()
+        if e:
+            count[e] = count.get(e, 0) + 1
+    names = {e.strip().lower(): _rep_name(n) for e, n in rep_name_by_email.items() if e}
+    parent: dict[str, str] = {}
+
+    def find(x):
+        while parent.get(x, x) != x:
+            x = parent[x]
+        return x
+
+    for r in rows:
+        e1 = (r["rep_email"] or "").strip().lower()
+        e2 = (r["rep_email2"] or "").strip().lower()
+        if not e1 or not e2 or e1 == e2 or e2 not in count:
+            continue
+        if not names.get(e1) or names.get(e1) != names.get(e2):
+            continue
+        a, b = find(e1), find(e2)
+        if a != b:
+            keep, drop = sorted((a, b), key=lambda e: (-count.get(e, 0), e))
+            parent[drop] = keep
+    return {e: find(e) for e in parent}
 
 
 def _build_synth_to_email(conn, rep_email_by_key: dict) -> dict:
