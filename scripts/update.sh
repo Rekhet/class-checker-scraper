@@ -158,6 +158,28 @@ if [ -f "$ROOT/turso-remote.env" ]; then
   esac
 fi
 
+# Representative-professor emails (scraper/backfill_rep_email.py --scheduled):
+# the export keys a professor's identity by a hash of the 대표교수 email, so a
+# new term or class without one splits professors from their history. Ask
+# sugang (cc103ajax, local file only — the email never leaves it) for classes
+# with no cached row, errored rows, and email-less rows whose catalog now names
+# a professor; at most REP_EMAIL_LIMIT per run (~10/s) so the shared lock is
+# not held for long. Exit 0 = no email changed, 4 = an email changed (export
+# every term), 3 = some requests failed (retried next run); 3 and any other
+# failure still publish and fail the run at the end (alert).
+REP_EMAIL_FAILED=0
+REP_EMAIL_CHANGED=0
+rep_email_status=0
+"$PY" "$ROOT/scraper/backfill_rep_email.py" --scheduled --db "$LOCAL_DB" \
+  --limit "${REP_EMAIL_LIMIT:-3000}" || rep_email_status=$?
+case "$rep_email_status" in
+  0) ;;
+  4) REP_EMAIL_CHANGED=1 ;;
+  3) REP_EMAIL_CHANGED=1; REP_EMAIL_FAILED=1 ;;
+  *) REP_EMAIL_FAILED=1
+     echo "warn: professor email top-up failed; publishing without it" >&2 ;;
+esac
+
 # Copy the newest sample onto the catalog's volatile columns: the static export
 # reads them off `classes`, which no longer moves on its own without a crawl.
 # With no fresh input this run, ask it to report staleness as an exit code.
@@ -178,11 +200,13 @@ fi
 
 # Without a crawl only the collected term moved (counts overlay + trend), so
 # only it is exported; a crawl may change any term and the explore index, and
-# a pulled upcoming term may be new to index.json. A full export takes 10–20 s
+# a pulled upcoming term may be new to index.json, and a changed professor
+# email moves identities in every term and the explore index. A full export takes 10–20 s
 # and an unchanged file produces no commit.
 EXPORT_SCOPE="current"
 [ "$UPDATE_CRAWL" = "1" ] && EXPORT_SCOPE="all"
 [ "$CATALOG_PULLED" = "1" ] && EXPORT_SCOPE="all"
+[ "$REP_EMAIL_CHANGED" = "1" ] && EXPORT_SCOPE="all"
 # publish.sh exits 5 when it published but skipped a syllabus term: keep going
 # so the checks below still run, and exit 5 last. Other failures abort as before.
 publish_status=0
@@ -203,6 +227,10 @@ if [ "$CATALOG_FAILED" = "1" ]; then
 fi
 if [ "$SYLLABUS_FAILED" = "1" ]; then
   echo "error: published, but the syllabus attachment pull failed or is stale" >&2
+  exit 1
+fi
+if [ "$REP_EMAIL_FAILED" = "1" ]; then
+  echo "error: published, but the professor email top-up failed" >&2
   exit 1
 fi
 if [ "$SYNC_STALE" = "1" ]; then

@@ -458,6 +458,34 @@ class PublishScriptTests(unittest.TestCase):
             self.assertIn("-m scraper.syllabus_attach pull --dest data/turso.db "
                           "| libsql://example.turso.io", calls.read_text(encoding="utf-8"))
 
+    def test_rep_email_top_up_runs_on_the_local_file_without_cloud_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run, calls = self._catalog_sandbox(tmp, pull_status=0, remote_env=False)
+
+            result = run()
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            log = calls.read_text(encoding="utf-8")
+            self.assertIn("scraper/backfill_rep_email.py --scheduled --db data/turso.db "
+                          "--limit 3000 | data/turso.db", log)
+            # nothing changed: only the collected term is exported
+            self.assertIn("--current", log)
+
+    def test_rep_email_top_up_exit_codes(self) -> None:
+        # 4: an email changed -> every term re-exported; 3/other: publish, then fail
+        for status, expect_fail, expect_all in ((4, False, True), (3, True, True), (1, True, False)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                run, calls = self._catalog_sandbox(
+                    tmp, pull_status=0, py_cases=f"*backfill_rep_email*) exit {status};;"
+                )
+                result = run()
+                self.assertEqual(result.returncode, 1 if expect_fail else 0, result.stderr)
+                log = calls.read_text(encoding="utf-8")
+                self.assertIn("scraper/export_json.py", log)
+                self.assertEqual("--current" not in log, expect_all, log)
+                if expect_fail:
+                    self.assertIn("professor email top-up", result.stderr)
+
     def test_syllabus_pull_exit_4_is_fine_and_3_or_failure_fails_after_publishing(self) -> None:
         for status, expect_fail in ((4, False), (3, True), (1, True)):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:

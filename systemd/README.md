@@ -255,6 +255,18 @@ skipped on both sides. They are collected remotely and only deployed here:
   rooms; nothing needs switching. The web already shows time-less classes as
   시간미정 / TBA.
 
+Professor emails: after the pulls, `update.sh` runs
+`scraper/backfill_rep_email.py --scheduled --db <local catalog> --limit 3000`
+(override with `REP_EMAIL_LIMIT`). It asks sugang (`cc103ajax`, ~10 requests/s)
+for the 대표교수 email of classes with no cached row, rows that errored, and
+email-less rows older than 3 days whose catalog row now names a professor
+(terms fetched before their professors were assigned), newest terms first. The
+email stays in the local `class_rep_email` table; the export only hashes it into
+the professor id. Exit 4 (an email changed) makes the run export every term;
+exit 3 (some requests failed; retried next run) or any other failure still
+publishes and then fails the run (ops alert). With nothing to ask it exits 0
+without starting a browser session.
+
 `UPCOMING_TERMS` is read by the runner, so a change takes effect once pushed
 to `main`. When a listed term becomes the collected term (rollover below),
 remove it; its leftover cloud snapshot is then ignored.

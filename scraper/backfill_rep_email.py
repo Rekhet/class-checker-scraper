@@ -1,4 +1,4 @@
-"""One-time backfill: representative-professor email per class, from cc103ajax.
+"""Representative-professor email per class, from cc103ajax (backfill + scheduled top-up).
 
 The syllabus-popup endpoint `POST /sugang/cc/cc103ajax.action` returns
 `LISTTAB03.profEmail` (rep's school email) + `profEmail2` (rep's personal/alt
@@ -21,8 +21,17 @@ Endpoint facts (verified 2026-07-01):
 Resumable + idempotent: rows already cached are skipped. Re-run with
 `--retry-failed` to re-attempt rows that previously errored (ok=0).
 
+`--scheduled` is the mode scripts/update.sh runs every time: classes with no
+row yet (a new term, a class added later), rows that errored, and rows cached
+without an email although the catalog now names a professor (a term fetched
+before its professors were assigned) once they are `--recheck-days` old —
+newest terms first. Exit 0 = no stored email changed, 4 = an email was added or
+changed (identities move: export every term), 3 = some requests failed (they
+are retried next run; emails may have changed too).
+
 Usage:
     ./.venv/bin/python scraper/backfill_rep_email.py [--rps 10] [--retry-failed] [--limit N]
+    ./.venv/bin/python scraper/backfill_rep_email.py --scheduled [--db data/turso.db] [--limit N]
 """
 from __future__ import annotations
 
@@ -30,6 +39,7 @@ import argparse
 import sqlite3
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -39,6 +49,9 @@ import session as snu_session  # noqa: E402
 import process_lock  # noqa: E402
 
 DB_PATH = Path("data/turso.db")
+EXIT_CHANGED = 4
+EXIT_FAILED = 3
+_TS = "%Y-%m-%dT%H:%M:%SZ"
 CC103 = f"{snu_session.BASE}/sugang/cc/cc103ajax.action"
 
 
@@ -55,10 +68,23 @@ def ensure_table(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def worklist(conn: sqlite3.Connection, retry_failed: bool, limit: int | None) -> list[tuple]:
+def worklist(conn: sqlite3.Connection, retry_failed: bool, limit: int | None,
+             recheck_before: str | None = None) -> list[tuple]:
     """Distinct class keys not yet successfully cached. Order is stable
-    (deterministic) so a killed run resumes cleanly."""
-    join_cond = "e.ok IS NULL" if not retry_failed else "(e.ok IS NULL OR e.ok=0)"
+    (deterministic) so a killed run resumes cleanly.
+
+    With `recheck_before` (scheduled mode) also: rows that errored, and rows
+    cached without an email at or before that UTC timestamp whose catalog row
+    now names a professor; newest terms come first."""
+    params: list = []
+    if recheck_before is not None:
+        join_cond = ("(e.ok IS NULL OR e.ok=0 OR (e.rep_email IS NULL"
+                     " AND COALESCE(c.professor, '') <> '' AND e.fetched_at <= ?))")
+        params.append(recheck_before)
+        order = "c.year DESC, c.shtm_fg DESC, c.deta_shtm_fg, c.sbjt_cd, c.lt_no, c.subh_cd"
+    else:
+        join_cond = "e.ok IS NULL" if not retry_failed else "(e.ok IS NULL OR e.ok=0)"
+        order = "c.year, c.shtm_fg, c.sbjt_cd, c.lt_no"
     sql = f"""
         SELECT DISTINCT c.year, c.shtm_fg, c.deta_shtm_fg, c.sbjt_cd, c.lt_no, c.subh_cd
         FROM classes c
@@ -66,11 +92,18 @@ def worklist(conn: sqlite3.Connection, retry_failed: bool, limit: int | None) ->
           ON e.year=c.year AND e.shtm_fg=c.shtm_fg AND e.deta_shtm_fg=c.deta_shtm_fg
          AND e.sbjt_cd=c.sbjt_cd AND e.lt_no=c.lt_no AND e.subh_cd=c.subh_cd
         WHERE {join_cond}
-        ORDER BY c.year, c.shtm_fg, c.sbjt_cd, c.lt_no
+        ORDER BY {order}
     """
     if limit:
         sql += f" LIMIT {int(limit)}"
-    return conn.execute(sql).fetchall()
+    return conn.execute(sql, params).fetchall()
+
+
+def cached_email(conn: sqlite3.Connection, key: tuple) -> str | None:
+    row = conn.execute(
+        """SELECT rep_email FROM class_rep_email WHERE year=? AND shtm_fg=?
+           AND deta_shtm_fg=? AND sbjt_cd=? AND lt_no=? AND subh_cd IS ?""", key).fetchone()
+    return row[0] if row else None
 
 
 def new_http(sess: dict) -> requests.Session:
@@ -135,15 +168,24 @@ def main() -> int:
     ap.add_argument("--rps", type=float, default=10.0, help="requests per second (gentle default)")
     ap.add_argument("--retry-failed", action="store_true", help="re-attempt rows cached with ok=0")
     ap.add_argument("--limit", type=int, default=None, help="cap work items (for a smoke test)")
+    ap.add_argument("--db", type=Path, default=DB_PATH, help="local SQLite file (default %(default)s)")
+    ap.add_argument("--scheduled", action="store_true",
+                    help="top-up mode for scripts/update.sh (see the module docstring)")
+    ap.add_argument("--recheck-days", type=float, default=3.0,
+                    help="--scheduled: re-ask email-less rows this old (default %(default)s)")
     args = ap.parse_args()
 
     min_interval = 1.0 / args.rps if args.rps > 0 else 0.0
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(args.db))
     ensure_table(conn)
-    work = worklist(conn, args.retry_failed, args.limit)
+    recheck_before = None
+    if args.scheduled:
+        recheck_before = (datetime.now(timezone.utc)
+                          - timedelta(days=args.recheck_days)).strftime(_TS)
+    work = worklist(conn, args.retry_failed, args.limit, recheck_before)
     total = len(work)
-    print(f"START backfill total={total} rps={args.rps} retry_failed={args.retry_failed}",
-          flush=True)
+    print(f"START backfill total={total} rps={args.rps} retry_failed={args.retry_failed}"
+          f" scheduled={args.scheduled}", flush=True)
     if not total:
         print("DONE nothing-to-do", flush=True)
         return 0
@@ -152,7 +194,7 @@ def main() -> int:
     http = new_http(sess)
     print("SESSION minted", flush=True)
 
-    done = ok = fail = with_email = remints = 0
+    done = ok = fail = with_email = remints = changed = 0
     consecutive_bad = 0
     t0 = time.time()
     try:
@@ -168,7 +210,11 @@ def main() -> int:
                 if res is None:
                     res = {"ok": 0, "http_status": -2, "rep_email": None,
                            "rep_email2": None, "prof_nm": None, "list03_rowcnt": None}
-            upsert(conn, key, res, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            if res["ok"] and res["rep_email"] != cached_email(conn, key):
+                changed += 1
+            if res["ok"] or cached_email(conn, key) is None:
+                # a failed re-ask never overwrites an email already cached
+                upsert(conn, key, res, time.strftime(_TS, time.gmtime()))
             done += 1
             if res["ok"]:
                 ok += 1
@@ -197,10 +243,14 @@ def main() -> int:
         print(f"INTERRUPTED at done={done}", flush=True)
     finally:
         conn.commit()
-    print(f"DONE done={done}/{total} ok={ok} email={with_email} fail={fail} "
+    print(f"DONE done={done}/{total} ok={ok} email={with_email} changed={changed} fail={fail} "
           f"remints={remints} elapsed={ (time.time()-t0)/60:.1f}min", flush=True)
     conn.close()
-    return 0
+    if not args.scheduled:
+        return 0
+    if fail or done < total:
+        return EXIT_FAILED
+    return EXIT_CHANGED if changed else 0
 
 
 if __name__ == "__main__":

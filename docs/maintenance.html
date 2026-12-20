@@ -269,6 +269,17 @@ TMPDIR="$TEST_TMPDIR" python3 -m unittest \
      The first <code>init_schema</code> after this change rebuilds a pre-room
      <code>class_slots</code> in place (existing rows get <code>room=''</code>).</p>
 
+  <h2 id="rep-email">Professor emails</h2>
+  <p>Professor identity is a hash of the class's 대표교수 email
+     (<code>class_rep_email</code>, local only). Every scheduled update tops it up with
+     <code>scraper/backfill_rep_email.py --scheduled</code> (new classes, errored rows, and
+     email-less rows whose catalog now names a professor, at most
+     <code>REP_EMAIL_LIMIT</code>=3000 per run). A one-off full pass, e.g. after restoring
+     an old database, runs the same script without <code>--scheduled</code>:</p>
+<pre><code>./.venv/bin/python scraper/backfill_rep_email.py [--rps 10] [--retry-failed] [--limit N]</code></pre>
+  <p>Then export every term (<code>YEAR</code>/<code>SEM</code> = the collected term) so the
+     explore index picks up the merged identities.</p>
+
   <h2 id="backup">Backups</h2>
   <p><code>class-checker.backup.timer</code> takes a weekly online snapshot of
      <code>data/turso.db</code> (SQLite backup API, safe while the updater
